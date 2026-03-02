@@ -117,7 +117,7 @@ async def intent_detector(user_goal: str):
     prompt = f"分析以下需求，將其歸類為 [MEDIA/CLOUD/OFFICE] 之一：{user_goal}"
     category = await kernel.invoke_prompt(prompt)
     print(f"意圖識別完成：任務應派發給 {category} 小組。")
-
+```
 ---
 
 ## 第 2 章：原子化 Plugin 設計 —— 使用 Python 撰寫高內聚、低耦合的 SK Functions
@@ -185,7 +185,7 @@ class SubtitleToolPlugin:
     def detect(self, text: str) -> str:
         # 這裡可以是簡單邏輯或調用另一個輕量模型
         return "Traditional Chinese"
-
+```
 **第 2 章總結：**
 工程師不再是寫「流程」，而是提供「積木」。積木越單一、描述越精準，AI 的組合能力就越強。
 
