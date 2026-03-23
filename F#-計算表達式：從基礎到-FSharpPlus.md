@@ -1,0 +1,1979 @@
+很好的想法！基於我們前面的討論，我建議分成 **8 課**，形成一個從基礎到進階、從實用到抽象的完整學習路徑。
+
+---
+
+## 教科書大綱：《F# 計算表達式：從基礎到 FSharpPlus》
+
+### 第一部份：基礎篇（第 1-3 課）
+
+#### 第 1 課：理解計算表達式是什麼
+**目標**：建立對計算表達式的直觀理解
+
+- 1.1 為什麼需要計算表達式？（重複的 boilerplate 程式碼問題）
+- 1.2 第一個例子：`async { }` 的直覺理解
+- 1.3 `let!` 和 `return` 的語義：解開包裝 vs 包裝回去
+- 1.4 內建計算表達式巡禮：
+  - `async`：非同步程式設計
+  - `seq`：惰性序列產生器
+  - `query`：LINQ 風格的查詢
+- 1.5 實作練習：改寫一個充滿 callback 的非同步程式為 `async`
+
+**專案練習**：用 `async` 重構一個簡單的 Web API 呼叫程式
+
+---
+
+#### 第 2 課：自定義第一個計算表達式
+**目標**：理解計算表達式的建構機制
+
+- 2.1 `Option` 的痛點：巢狀 match 地獄
+- 2.2 實作一個簡單的 `option` builder
+  - `Bind` 方法：如何串接操作
+  - `Return` 方法：如何包裝值
+  - `Zero` 方法：空值處理
+- 2.3 程式碼解剖：`option { }` 編譯成什麼？
+- 2.4 其他常用方法：
+  - `ReturnFrom`：直接回傳已有的 option
+  - `Delay` 與 `Run`：控制求值時機
+  - `Combine` 與 `While`：實現迴圈
+- 2.5 實作練習：為 `Result<'T, 'E>` 實作 `result` builder
+
+**專案練習**：用自定義的 `result` builder 重構一個含有多次驗證的業務邏輯
+
+---
+
+#### 第 3 課：計算表達式進階模式
+**目標**：掌握常見的計算表達式設計模式
+
+- 3.1 `maybe` vs `result`：不同錯誤處理策略的比較
+- 3.2 實作 `validation` builder：錯誤累積而非短路
+  - 使用 `Applicative` 風格
+  - `map2`、`map3` 等多參數組合
+- 3.3 實作 `reader` builder：依賴注入的函數式實現
+- 3.4 實作 `state` builder：純函數式的狀態傳遞
+- 3.5 計算表達式的組合：如何在一個表達式中使用多個 builder
+- 3.6 實作練習：為購物車邏輯實作一個組合驗證和依賴的計算表達式
+
+**專案練習**：實作一個簡單的 DSL 用於訂單處理流程（驗證、計算價格、套用折扣）
+
+---
+
+### 第二部份：應用篇（第 4-5 課）
+
+#### 第 4 課：處理多種效果的疊加
+**目標**：解決真實世界中多種效果並存的問題
+
+- 4.1 問題場景：`Async<Result<'T, 'E>>` 的巢狀地獄
+- 4.2 手動 unwrap 的痛苦：`match` + `async` 的嵌套
+- 4.3 實作 `asyncResult` builder
+  - 理解 Transformer 模式的本質
+  - 組合兩個計算表達式的策略
+  - `let!` 如何同時解開 Async 和 Result
+- 4.4 通用化：`asyncOption`、`asyncValidation` 等變體
+- 4.5 實作練習：為一個資料存取層實作 `asyncResult` builder
+
+**專案練習**：重構一個含有資料庫查詢、API 呼叫、錯誤處理的完整業務流程
+
+---
+
+#### 第 5 課：計算表達式的設計模式與最佳實踐
+**目標**：學會何時、如何設計自己的計算表達式
+
+- 5.1 常見模式重構：從命令式到計算表達式
+- 5.2 效能考量：`Delay` 和 `Run` 的正確使用
+- 5.3 資源管理：`Use` 方法與 `IDisposable`
+- 5.4 客製化語法：自定義關鍵字（`let!` 和 `do!` 以外）
+- 5.5 可讀性 vs 抽象程度：避免過度設計
+- 5.6 單元測試計算表達式
+- 5.7 實作練習：設計一個 Resource 管理計算表達式
+
+**專案練習**：為一個檔案處理系統設計計算表達式，自動管理檔案開啟/關閉
+
+---
+
+### 第三部份：進階篇（第 6-8 課）
+
+#### 第 6 課：FSharpPlus 入門
+**目標**：理解 FSharpPlus 解決的問題和基本用法
+
+- 6.1 我們為什麼需要 FSharpPlus？
+  - 重複造輪子的問題
+  - 通用抽象的價值
+- 6.2 FSharpPlus 的核心概念
+  - 類型類（Typeclass）介紹
+  - 函子（Functor）與 `map`
+  - 應用函子（Applicative）與 `apply`
+  - 么半群（Monoid）與組合
+- 6.3 從 `option` builder 到 `monad { }`
+  - 泛化的 `Bind` 和 `Return`
+  - `monad { }` 如何適用於任何 Monad
+- 6.4 實作練習：用 FSharpPlus 重寫第 2 課的 `option` 範例
+
+**專案練習**：將之前手寫的各種 builder 改為使用 FSharpPlus 的 `monad { }`
+
+---
+
+#### 第 7 課：Monad Transformer 與效果堆疊
+**目標**：掌握 FSharpPlus 最強大的功能
+
+- 7.1 回顧第 4 課的痛點：手寫組合效果的局限性
+- 7.2 Monad Transformer 的概念
+  - `OptionT`：在任意 Monad 中加入 Option 效果
+  - `EitherT`：在任意 Monad 中加入 Either 效果
+  - `ReaderT`、`StateT`、`WriterT`
+- 7.3 Transformer 堆疊：組合多種效果
+  - 順序的意義：`OptionT<Async, 'T>` vs `Async<Option<'T>>`
+  - `lift` 操作：在不同層級間切換
+- 7.4 FSharpPlus.Data 命名空間導覽
+- 7.5 實作練習：用 `AsyncResultT` 重構第 4 課的範例
+
+**專案練習**：為一個需要 Async、Result、Reader 的完整應用程式建立 Transformer 堆疊
+
+---
+
+#### 第 8 課：實戰專案與進階主題
+**目標**：綜合應用所學，並探索進階領域
+
+- 8.1 實戰案例研究：真實世界的 F# 專案架構
+  - 如何組織使用 FSharpPlus 的程式碼
+  - 領域驅動設計（DDD）與計算表達式的結合
+- 8.2 進階主題選講：
+  - 自由么半群（Free Monad）：實現自己的 DSL
+  - 可伸縮效應（Eff / Freer Monad）
+  - 與 C# 互操作的邊界處理
+- 8.3 效能調校與診斷
+  - FSharpPlus 的效能開銷分析
+  - 何時該避免抽象
+- 8.4 總結：計算表達式與 FSharpPlus 的定位
+  - 何時用內建計算表達式
+  - 何時引入 FSharpPlus
+  - 何時需要更高階的抽象
+
+**最終專案**：建立一個完整的 Web API 後端，使用 FSharpPlus 統一處理非同步、錯誤、依賴注入等效果
+
+---
+
+## 附錄
+
+- A. 計算表達式方法參考表（Bind, Return, Zero, Combine, ...）
+- B. FSharpPlus 常用類型類速查
+- C. Monad Transformer 堆疊常見組合模式
+- D. 各課實作練習解答
+- E. 進一步學習資源
+
+---
+
+## 教學特色設計
+
+1. **每課一個核心主題**：避免資訊過載，確保循序漸進
+2. **真實專案練習**：每個主題都有實用性的練習，而非純理論
+3. **前後對照**：每教一個新抽象，都對比之前手動實作的方式
+4. **漸進複雜度**：從單一效果到多效果疊加，自然引入 Transformer
+5. **實用主義提醒**：每課都有「何時該用，何時不該用」的實務建議
+
+這樣的結構確保學習者能夠：
+- **第 1-3 課後**：能自信地自定義計算表達式解決日常問題
+- **第 4-5 課後**：能處理真實世界中的多效果疊加場景
+- **第 6-8 課後**：能駕馭 FSharpPlus 的高階抽象，設計優雅的可組合程式
+
+你覺得這樣的結構如何？需要我針對某一課展開詳細內容嗎？
+
+# 第 1 課：理解計算表達式是什麼
+
+## 1.1 為什麼需要計算表達式？
+
+讓我們從一個真實的程式設計問題開始。
+
+### 問題：巢狀的 Boilerplate 程式碼
+
+想像你正在寫一個非同步程式，需要：
+1. 從資料庫讀取使用者資料
+2. 根據使用者資料呼叫 API
+3. 處理 API 回傳的結果
+
+在不使用計算表達式的情況下，你可能會寫出這樣的程式碼：
+
+```fsharp
+// 沒有計算表達式的版本
+let fetchUserData userId =
+    async {
+        return! fetchUserFromDb userId
+    }
+    |> Async.RunSynchronously  // 糟糕，已經開始混亂了
+```
+
+等等，這其實已經用了 `async`！讓我們看看真正沒有計算表達式的情況：
+
+```fsharp
+// 假設這些函數已經存在
+// fetchUserFromDb : int -> Async<User>
+// fetchPermissions : User -> Async<Permission list>
+// fetchAvatar : User -> Async<Avatar option>
+
+let getUserProfile userId =
+    // 步驟 1: 取得使用者
+    let userAsync = fetchUserFromDb userId
+    
+    // 步驟 2: 想要取得使用者權限，但需要先解開 Async
+    // 必須用 Async.Bind
+    Async.Bind(userAsync, fun user ->
+        // 步驟 3: 取得權限
+        let permissionsAsync = fetchPermissions user
+        
+        Async.Bind(permissionsAsync, fun permissions ->
+            // 步驟 4: 取得頭像
+            let avatarAsync = fetchAvatar user
+            
+            Async.Map(fun avatar ->
+                // 步驟 5: 組合結果
+                { User = user; Permissions = permissions; Avatar = avatar }
+            , avatarAsync)
+        )
+    )
+```
+
+這段程式碼的問題：
+- **巢狀越來越深**：每一步都需要一個 lambda 函數
+- **樣板程式碼氾濫**：`Async.Bind`、`Async.Map` 隨處可見
+- **難以閱讀**：真正的業務邏輯淹沒在樣板程式碼中
+- **難以修改**：要加入一個新的非同步步驟，就要再嵌套一層
+
+這就是計算表達式要解決的核心問題。
+
+---
+
+## 1.2 第一個例子：`async { }` 的直覺理解
+
+現在看看用計算表達式改寫後的版本：
+
+```fsharp
+let getUserProfile userId = async {
+    let! user = fetchUserFromDb userId
+    let! permissions = fetchPermissions user
+    let! avatar = fetchAvatar user
+    return { User = user; Permissions = permissions; Avatar = avatar }
+}
+```
+
+**這就是魔法的力量**！但這不是魔法，而是語法糖（syntactic sugar）。
+
+### 關鍵直覺
+
+把計算表達式想像成一個**特殊的程式碼區塊**，它改變了 `let!` 和 `return` 的行為：
+
+- **`let!`**：從非同步操作中"解開"（unwrap）值
+  - `let! user = fetchUserFromDb userId` 的意思是：
+    "執行這個非同步操作，等待它完成，然後把結果綁定到 `user`"
+
+- **`return`**：把普通值"包裝"（wrap）回去
+  - `return result` 的意思是：
+    "把這個值包裝成一個非同步操作（Async）"
+
+### 視覺化對比
+
+```fsharp
+// 沒有計算表達式
+Async.Bind(async1, fun x ->
+    Async.Bind(async2, fun y ->
+        Async.Map(fun z -> (x, y, z), async3)
+    )
+)
+
+// 有計算表達式
+async {
+    let! x = async1
+    let! y = async2
+    let! z = async3
+    return (x, y, z)
+}
+```
+
+**口訣**：`let!` 解開，`return` 包回。
+
+---
+
+## 1.3 `let!` 和 `return` 的語義
+
+### `let!`：解開包裝
+
+```fsharp
+async {
+    // fetchUserFromDb 回傳 Async<User>
+    let! user = fetchUserFromDb userId
+    
+    // 此時 user 的型別是 User，不是 Async<User>
+    printfn "User name: %s" user.Name
+    
+    // 可以在後續操作中直接使用 user
+    let! permissions = fetchPermissions user  // user 是 User 型別
+    return permissions
+}
+```
+
+### `return`：包裝回去
+
+```fsharp
+async {
+    let calculation = 1 + 2 + 3
+    
+    // return 把 Int 包裝成 Async<Int>
+    return calculation  // 回傳型別是 Async<int>
+}
+```
+
+### `return!`：直接回傳一個已經包裝好的值
+
+```fsharp
+let simpleAsync = async { return 42 }
+
+let complexAsync = async {
+    let! value = simpleAsync
+    if value > 0 then
+        // 直接回傳一個 Async，不需要再包裝
+        return! anotherAsync value
+    else
+        return 0
+}
+```
+
+**區別**：
+- `return x`：把 `x` 包裝起來
+- `return! asyncX`：直接使用已經包裝好的 `asyncX`
+
+---
+
+## 1.4 內建計算表達式巡禮
+
+F# 提供了幾個內建的計算表達式，每個都針對不同的情境設計。
+
+### `async`：非同步程式設計
+
+```fsharp
+open System.Net
+open System.IO
+
+let downloadHtml url = async {
+    use client = new WebClient()
+    let! html = client.AsyncDownloadString(Uri(url))
+    return html.Length
+}
+
+// 使用方式
+let length = downloadHtml "https://fsharp.org" |> Async.RunSynchronously
+printfn "HTML length: %d" length
+```
+
+**適用場景**：I/O 操作、網路請求、資料庫查詢、任何需要非同步處理的地方。
+
+### `seq`：惰性序列產生器
+
+```fsharp
+let fibonacci = seq {
+    let mutable a = 0
+    let mutable b = 1
+    
+    while true do
+        yield a
+        let temp = a
+        a <- b
+        b <- temp + b
+}
+
+// 取前 10 個費波那契數
+fibonacci |> Seq.take 10 |> Seq.toList
+// 結果：[0; 1; 1; 2; 3; 5; 8; 13; 21; 34]
+```
+
+**關鍵字**：
+- `yield`：產生一個值
+- `yield!`：產生另一個序列的所有值
+- `for`、`while`：控制流程
+
+```fsharp
+let flatten nested = seq {
+    for list in nested do
+        yield! list  // 把子列表的元素一個一個 yield 出來
+}
+
+flatten [[1;2]; [3;4]] |> Seq.toList  // [1;2;3;4]
+```
+
+**適用場景**：產生資料流、惰性計算、處理大量資料時節省記憶體。
+
+### `query`：LINQ 風格的查詢
+
+```fsharp
+open System.Linq
+
+let data = [
+    {| Name = "Alice"; Age = 30; City = "Taipei" |}
+    {| Name = "Bob"; Age = 25; City = "Taichung" |}
+    {| Name = "Charlie"; Age = 35; City = "Taipei" |}
+]
+
+let taipeiOver30 = query {
+    for person in data do
+    where (person.City = "Taipei" && person.Age > 30)
+    select person.Name
+    sortBy person.Age
+}
+
+// 結果：["Charlie"]
+```
+
+**適用場景**：資料查詢，特別是對資料庫、集合的複雜查詢。
+
+### 對比這三種計算表達式
+
+| 表達式 | 包裝的型別 | `let!` 的語義 | 使用情境 |
+|--------|-----------|--------------|----------|
+| `async` | `Async<'T>` | 等待非同步操作完成 | I/O、網路、平行運算 |
+| `seq` | `seq<'T>` | 從序列中取得下一個元素 | 惰性資料流、產生器 |
+| `query` | `IQueryable<'T>` | 執行查詢取得結果 | 資料庫查詢、集合操作 |
+
+---
+
+## 1.5 實作練習：改寫 Callback 地獄
+
+### 練習目標
+
+假設我們有三個需要依序執行的非同步操作，每個操作完成後會呼叫 callback。請用 `async` 計算表達式改寫。
+
+### 原始程式碼（Callback 風格）
+
+```fsharp
+open System
+
+// 模擬非同步 API
+let fetchUserId (username: string, callback: int -> unit) =
+    printfn "Fetching user id for %s..." username
+    // 模擬非同步操作
+    callback 123
+
+let fetchUserData (userId: int, callback: string -> unit) =
+    printfn "Fetching user data for user %d..." userId
+    callback $"User_{userId}_Data"
+
+let processUserData (data: string, callback: string -> unit) =
+    printfn "Processing data: %s" data
+    callback $"{data}_Processed"
+
+// 現在的程式碼 - Callback 地獄
+let getUserProfileCallback username =
+    fetchUserId(username, fun userId ->
+        fetchUserData(userId, fun userData ->
+            processUserData(userData, fun processedData ->
+                printfn "Final result: %s" processedData
+            )
+        )
+    )
+
+// 執行看看
+getUserProfileCallback "john_doe"
+```
+
+### 步驟 1：先將 callback 風格的函數轉換為 Async
+
+```fsharp
+// 轉換輔助函數
+let toAsync fetchWithCallback arg =
+    Async.FromContinuations(fun (cont, _, _) ->
+        fetchWithCallback (arg, cont)
+    )
+
+// 轉換後的 Async 版本
+let fetchUserIdAsync username =
+    toAsync fetchUserId username
+
+let fetchUserDataAsync userId =
+    toAsync fetchUserData userId
+
+let processUserDataAsync data =
+    toAsync processUserData data
+```
+
+### 步驟 2：用 async 計算表達式重構
+
+```fsharp
+let getUserProfileAsync username = async {
+    let! userId = fetchUserIdAsync username
+    let! userData = fetchUserDataAsync userId
+    let! processedData = processUserDataAsync userData
+    return processedData
+}
+```
+
+### 步驟 3：執行並觀察結果
+
+```fsharp
+// 執行
+let result = 
+    getUserProfileAsync "john_doe"
+    |> Async.RunSynchronously
+
+printfn "Final result: %s" result
+
+// 預期輸出：
+// Fetching user id for john_doe...
+// Fetching user data for user 123...
+// Processing data: User_123_Data
+// Final result: User_123_Data_Processed
+```
+
+### 進階挑戰
+
+1. **加入錯誤處理**：修改程式碼，當任何步驟失敗時回傳錯誤訊息
+
+   ```fsharp
+   // 提示：使用 Async.Catch
+   let getUserProfileSafe username = async {
+       let! userId = fetchUserIdAsync username |> Async.Catch
+       match userId with
+       | Choice1Of2 id -> 
+           // 繼續處理
+           let! userData = fetchUserDataAsync id |> Async.Catch
+           // ...
+       | Choice2Of2 ex ->
+           return Error ex.Message
+   }
+   ```
+
+2. **平行執行**：如果某兩個步驟可以同時執行，如何改寫？
+
+   ```fsharp
+   // 提示：使用 Async.Parallel
+   let getUserProfileParallel username = async {
+       let! userId = fetchUserIdAsync username
+       let! userData, permissions = 
+           Async.StartChild (fetchUserDataAsync userId)
+           |> Async.StartChild (fetchPermissionsAsync userId)
+           // ...
+   }
+   ```
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **為什麼需要計算表達式**：解決巢狀 callback 和樣板程式碼的問題
+2. **計算表達式的直覺**：`let!` 解開包裝，`return` 包回去
+3. **內建計算表達式**：`async`、`seq`、`query` 各自的用途
+4. **實戰練習**：將 callback 地獄改寫為優雅的 async 程式碼
+
+### 關鍵概念回顧
+
+- **計算表達式 = 語法糖**：它讓複雜的控制流程看起來像普通的命令式程式碼
+- **包裝型別**：每個計算表達式都對應一個包裝型別（Async、seq、IQueryable）
+- **let! vs return**：理解這兩個關鍵字的語義是掌握計算表達式的核心
+
+### 下一課預告
+
+第 2 課我們將深入計算表達式的內部機制，學習如何自定義自己的計算表達式（如 `option` 和 `result`），你會發現這些內建表達式背後的原理其實很簡單！
+
+---
+
+## 練習題解答
+
+本課的練習題解答請參考附錄 D。建議先自己嘗試，遇到困難時再查閱解答。
+
+**提示**：完成練習後，試著思考：
+- 如果要把 `fetchUserIdAsync` 改為可能失敗（回傳 `Async<Result<int, string>>`），該如何修改？
+- 這個問題將在第 4 課「處理多種效果的疊加」中深入探討。
+
+---
+
+*下一課：第 2 課 - 自定義第一個計算表達式*
+
+# 第 2 課：自定義第一個計算表達式
+
+## 2.1 `Option` 的痛點：巢狀 match 地獄
+
+在上一課，我們看到計算表達式如何優雅地處理非同步操作。但現實中，我們經常需要處理**可能不存在的值**，也就是 F# 的 `Option` 型別。
+
+### 問題場景：安全地進行一連串可能失敗的操作
+
+假設我們有一個簡單的業務邏輯：
+1. 從字串解析出整數
+2. 用這個整數計算平方根
+3. 確保結果是偶數
+
+```fsharp
+// 基本函數
+let tryParseInt (s: string) : int option =
+    match System.Int32.TryParse(s) with
+    | (true, v) -> Some v
+    | _ -> None
+
+let trySqrt (x: int) : float option =
+    if x >= 0 then Some (sqrt (float x))
+    else None
+
+let isEven (x: float) : bool option =
+    if x % 2.0 = 0.0 then Some true
+    elif x % 2.0 = 1.0 then Some false
+    else None
+```
+
+### 巢狀 match 地獄
+
+```fsharp
+// 沒有計算表達式的版本
+let processNumber (input: string) : string option =
+    match tryParseInt input with
+    | Some num ->
+        match trySqrt num with
+        | Some sqrtVal ->
+            match isEven sqrtVal with
+            | Some isEvenResult ->
+                Some (sprintf "Number: %f, IsEven: %b" sqrtVal isEvenResult)
+            | None -> None
+        | None -> None
+    | None -> None
+
+// 執行
+processNumber "16"  // Some "Number: 4.000000, IsEven: true"
+processNumber "-1"  // None
+processNumber "abc" // None
+```
+
+這段程式碼的問題：
+- **深層嵌套**：每多一個步驟，就多一層 match
+- **重複的 None 處理**：每個步驟都要檢查 `None` 並傳遞
+- **業務邏輯淹沒**：真正想做的事情被錯誤處理掩蓋了
+
+---
+
+## 2.2 實作一個簡單的 `option` builder
+
+### 認識 Builder 模式
+
+計算表達式的核心是一個**Builder 物件**，它定義了特定的方法來控制表達式的行為。讓我們從最簡單的版本開始：
+
+```fsharp
+// 最簡單的 OptionBuilder
+type OptionBuilder() =
+    member _.Bind(m, f) = Option.bind f m
+    member _.Return(x) = Some x
+    member _.Zero() = None
+
+// 創建 builder 實例
+let option = OptionBuilder()
+```
+
+### 逐行解釋
+
+**`Bind` 方法**：這是最重要的方法
+```fsharp
+member _.Bind(m, f) = Option.bind f m
+```
+- `m` 是一個 `option<'T>`（包裝的值）
+- `f` 是一個函數，接收 `'T` 並回傳 `option<'U>`
+- `Option.bind f m` 做的事情：
+  - 如果 `m` 是 `Some x`，則執行 `f x`（傳回 `option<'U>`）
+  - 如果 `m` 是 `None`，則直接回傳 `None`
+
+**`Return` 方法**：
+```fsharp
+member _.Return(x) = Some x
+```
+- 把普通值包裝成 `option`
+
+**`Zero` 方法**：
+```fsharp
+member _.Zero() = None
+```
+- 當表達式沒有 `return` 時，提供一個預設值
+
+### 使用我們的 builder
+
+```fsharp
+let processNumberWithOption (input: string) = option {
+    let! num = tryParseInt input
+    let! sqrtVal = trySqrt num
+    let! isEvenResult = isEven sqrtVal
+    return sprintf "Number: %f, IsEven: %b" sqrtVal isEvenResult
+}
+```
+
+**編譯器如何轉換這段程式碼？**
+
+```fsharp
+// 等價於
+let processNumberWithOption (input: string) =
+    let builder = OptionBuilder()
+    builder.Bind(tryParseInt input, fun num ->
+        builder.Bind(trySqrt num, fun sqrtVal ->
+            builder.Bind(isEven sqrtVal, fun isEvenResult ->
+                builder.Return(sprintf "Number: %f, IsEven: %b" sqrtVal isEvenResult)
+            )
+        )
+    )
+```
+
+這就是語法糖的力量！編譯器把 `let!` 轉換成 `Bind` 調用，把 `return` 轉換成 `Return` 調用。
+
+---
+
+## 2.3 程式碼解剖：`option { }` 編譯成什麼？
+
+讓我們用一個更簡單的例子來觀察編譯過程：
+
+```fsharp
+// F# 程式碼
+let demo = option {
+    let! x = Some 5
+    let! y = Some 10
+    return x + y
+}
+```
+
+編譯器將它轉換成：
+
+```fsharp
+let demo =
+    let builder = OptionBuilder()
+    builder.Bind(Some 5, fun x ->
+        builder.Bind(Some 10, fun y ->
+            builder.Return(x + y)
+        )
+    )
+```
+
+而 `OptionBuilder.Bind` 又是怎麼實作的？
+
+```fsharp
+// Option.bind 的實作（簡化版）
+let bind (m: 'a option) (f: 'a -> 'b option) : 'b option =
+    match m with
+    | Some x -> f x
+    | None -> None
+
+// 所以上面的 Bind 調用變成：
+builder.Bind(Some 5, fun x -> 
+    // x = 5
+    builder.Bind(Some 10, fun y ->
+        // y = 10
+        builder.Return(x + y)  // Some 15
+    )
+)
+```
+
+如果中間有任何一個步驟是 `None`：
+
+```fsharp
+let demo = option {
+    let! x = Some 5
+    let! y = None  // 這步會失敗
+    return x + y
+}
+
+// 展開後的執行過程：
+builder.Bind(Some 5, fun x ->      // Some 5 -> f 被執行
+    builder.Bind(None, fun y ->    // None -> 直接回傳 None
+        builder.Return(x + y)
+    )
+)
+// 結果：None
+```
+
+**關鍵洞察**：`Bind` 就像是短路運算，一旦遇到 `None`，後續的 `Bind` 都不會執行。
+
+---
+
+## 2.4 其他常用方法
+
+### `ReturnFrom`：直接回傳已有的 option
+
+```fsharp
+type OptionBuilder() =
+    member _.Bind(m, f) = Option.bind f m
+    member _.Return(x) = Some x
+    member _.ReturnFrom(m) = m  // 直接使用已有的 option
+    member _.Zero() = None
+
+// 使用範例
+let getOptionalValue condition = option {
+    if condition then
+        return! Some 42  // return! 使用 ReturnFrom
+    else
+        return 0         // return 使用 Return
+}
+```
+
+### `Delay` 和 `Run`：控制求值時機
+
+```fsharp
+type OptionBuilder() =
+    member _.Bind(m, f) = Option.bind f m
+    member _.Return(x) = Some x
+    member _.Delay(f) = f()  // 延遲執行
+    member _.Run(f) = f()    // 執行
+    member _.Zero() = None
+
+// 這允許更複雜的控制流程
+```
+
+### `Combine` 和 `While`：實現迴圈
+
+```fsharp
+type OptionBuilder() =
+    member _.Bind(m, f) = Option.bind f m
+    member _.Return(x) = Some x
+    member _.Zero() = None
+    member _.Combine(m1, m2) = Option.bind (fun () -> m2) m1
+    member _.While(guard, body) =
+        if guard() then
+            Option.bind (fun () -> this.While(guard, body)) (body())
+        else
+            this.Zero()
+
+// 使用範例
+let findFirstEven (numbers: int list) = option {
+    let mutable i = 0
+    while i < numbers.Length do
+        let n = numbers.[i]
+        if n % 2 = 0 then
+            return n
+        i <- i + 1
+    return! None
+}
+```
+
+### 方法參考表
+
+| 方法 | 簽名 | 對應語法 | 用途 |
+|------|------|----------|------|
+| `Bind` | `M<'T> * ('T -> M<'U>) -> M<'U>` | `let!`、`do!` | 串接操作 |
+| `Return` | `'T -> M<'T>` | `return` | 包裝值 |
+| `ReturnFrom` | `M<'T> -> M<'T>` | `return!` | 直接回傳 |
+| `Zero` | `unit -> M<'T>` | 表達式結尾無 return | 提供預設值 |
+| `Delay` | `(unit -> M<'T>) -> M<'T>` | 整個表達式 | 延遲執行 |
+| `Run` | `M<'T> -> 'T` | 整個表達式 | 執行計算 |
+| `Combine` | `M<'T> * M<'T> -> M<'T>` | 順序組合 | 實現 `if`、`while` |
+| `While` | `(unit -> bool) * M<'T> -> M<'T>` | `while` | 迴圈 |
+| `For` | `seq<'T> * ('T -> M<'U>) -> M<'U>` | `for` | 迭代 |
+
+---
+
+## 2.5 實作練習：為 `Result<'T, 'E>` 實作 `result` builder
+
+### 目標
+
+建立一個 `ResultBuilder`，讓你可以優雅地串接可能失敗的操作，並且能夠處理錯誤型別。
+
+### 步驟 1：定義基本的 ResultBuilder
+
+```fsharp
+type ResultBuilder() =
+    member _.Bind(m, f) =
+        match m with
+        | Ok x -> f x
+        | Error e -> Error e
+    
+    member _.Return(x) = Ok x
+    
+    member _.ReturnFrom(m) = m
+    
+    member _.Zero() = Ok ()
+
+    member _.Delay(f) = f()
+    
+    member _.Run(f) = f()
+
+let result = ResultBuilder()
+```
+
+### 步驟 2：使用 ResultBuilder
+
+```fsharp
+// 定義一些可能失敗的函數
+let validateAge age =
+    if age >= 0 && age <= 150 then Ok age
+    else Error "Invalid age"
+
+let validateName name =
+    if System.String.IsNullOrWhiteSpace name then Error "Name is required"
+    else Ok name
+
+let createUser name age =
+    {| Name = name; Age = age |}
+
+// 組合這些操作
+let createValidUser name age = result {
+    let! validName = validateName name
+    let! validAge = validateAge age
+    return createUser validName validAge
+}
+
+// 測試
+createValidUser "Alice" 25   // Ok {| Name = "Alice"; Age = 25 |}
+createValidUser "" 25        // Error "Name is required"
+createValidUser "Bob" 200    // Error "Invalid age"
+```
+
+### 步驟 3：進階功能 - 錯誤累積
+
+有時候我們想要收集所有錯誤，而不是第一個錯誤就短路。讓我們實現一個 `ValidationBuilder`：
+
+```fsharp
+open System.Collections.Generic
+
+type ValidationBuilder() =
+    member _.Bind(m, f) =
+        match m with
+        | Ok x -> f x
+        | Error e -> Error e
+    
+    member _.Return(x) = Ok x
+    
+    // 新增：組合兩個 Result，收集錯誤
+    member _.MergeSources(m1, m2) =
+        match m1, m2 with
+        | Ok x, Ok y -> Ok (x, y)
+        | Error e1, Error e2 -> Error (e1 + ", " + e2)
+        | Error e, _ -> Error e
+        | _, Error e -> Error e
+
+let validation = ValidationBuilder()
+
+// 使用 and! 語法（F# 4.5+）
+let validateUser name age = validation {
+    let! validName = validateName name
+    and! validAge = validateAge age
+    return createUser validName validAge
+}
+
+// 測試
+validateUser "" 200  
+// Error "Name is required, Invalid age"  (兩個錯誤都收集到了)
+```
+
+### 步驟 4：完整練習 - 使用者註冊流程
+
+實作一個完整的註冊驗證流程：
+
+```fsharp
+// 定義錯誤型別
+type RegistrationError =
+    | InvalidEmail
+    | InvalidPassword
+    | PasswordTooShort
+    | PasswordMissingUppercase
+    | PasswordMissingNumber
+    | TermsNotAccepted
+
+// 驗證函數
+let validateEmail email =
+    if email.Contains("@") && email.Contains(".") then Ok email
+    else Error InvalidEmail
+
+let validatePassword password =
+    if password.Length < 8 then Error PasswordTooShort
+    elif not (password |> Seq.exists System.Char.IsUpper) then Error PasswordMissingUppercase
+    elif not (password |> Seq.exists System.Char.IsDigit) then Error PasswordMissingNumber
+    else Ok password
+
+let validateTerms accepted =
+    if accepted then Ok ()
+    else Error TermsNotAccepted
+
+// 組合所有驗證
+let registerUser email password acceptedTerms = result {
+    let! validEmail = validateEmail email
+    let! validPassword = validatePassword password
+    do! validateTerms acceptedTerms  // do! 用於不產生值的操作
+    return {| Email = validEmail; PasswordHash = hash validPassword |}
+}
+
+// 測試各種情況
+let testCases = [
+    registerUser "test" "Pass123" true          // 錯誤：InvalidEmail
+    registerUser "test@test.com" "pass" true    // 錯誤：PasswordTooShort
+    registerUser "test@test.com" "Pass123" false // 錯誤：TermsNotAccepted
+    registerUser "test@test.com" "Pass123" true  // 成功
+]
+
+testCases |> List.iter (printfn "%A")
+```
+
+### 進階挑戰
+
+1. **實作 `result` builder 的 `Combine` 方法**，讓你可以用 `if` 表達式：
+
+   ```fsharp
+   let conditionalExample condition = result {
+       if condition then
+           return! someResult
+       else
+           return 42
+   }
+   ```
+
+2. **實作 `result` builder 的 `TryWith` 和 `TryFinally`**，用於資源管理和異常處理：
+
+   ```fsharp
+   let safeOperation = result {
+       use file = openFile "data.txt"  // 自動關閉
+       let! content = readFile file
+       return processContent content
+   }
+   ```
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **巢狀 match 的問題**：重複的錯誤處理掩蓋了業務邏輯
+2. **Builder 的核心方法**：`Bind` 和 `Return` 是計算表達式的基礎
+3. **編譯過程**：`let!` 和 `return` 如何轉換成 `Bind` 和 `Return` 調用
+4. **其他方法**：`ReturnFrom`、`Zero`、`Delay`、`Run`、`Combine`、`While`
+5. **實戰應用**：為 `Result` 型別實作了完整的 builder
+
+### 關鍵概念回顧
+
+- **計算表達式 = Builder 物件**：控制語法糖的行為
+- **Bind = 短路運算**：決定何時停止執行
+- **Return = 包裝**：將普通值放入上下文中
+- **Delay/Run = 控制求值**：實現惰性求值
+
+### 心智模型
+
+想像計算表達式是一個**輸送帶系統**：
+- 每個 `let!` 是一個檢查站
+- `Bind` 決定貨物（值）是否繼續前進
+- 如果檢查站發現問題（None、Error），整個輸送帶停止
+- `return` 是最終包裝站
+
+### 下一課預告
+
+第 3 課我們將探索更高級的計算表達式模式：
+- 實作 `reader` builder：依賴注入的函數式實現
+- 實作 `state` builder：純函數式的狀態傳遞
+- 實作 `validation` builder：錯誤累積而非短路
+- 如何組合多個計算表達式
+
+---
+
+## 練習題
+
+1. **實作一個 `tryCatch` builder**，用於異常處理
+
+   ```fsharp
+   // 目標用法
+   let safeDivide x y = tryCatch {
+       return x / y
+   }
+   
+   safeDivide 10 2   // Ok 5
+   safeDivide 10 0   // Error (DivideByZeroException)
+   ```
+
+2. **擴展 ResultBuilder，支援 `use` 關鍵字**
+
+   ```fsharp
+   // 目標用法
+   let readFileSafe path = result {
+       use file = new System.IO.StreamReader(path)  // 自動 Dispose
+       return! file.ReadToEnd() |> Ok
+   }
+   ```
+
+3. **實作一個 `log` builder**，在執行過程中記錄步驟
+
+   ```fsharp
+   // 目標用法
+   let loggedComputation = log {
+       let! x = getValue "x"  // 記錄：Getting x
+       let! y = getValue "y"  // 記錄：Getting y
+       return x + y           // 記錄：Result = sum
+   }
+   // 輸出日誌：["Getting x"; "Getting y"; "Result = 15"]
+   ```
+
+---
+
+*下一課：第 3 課 - 計算表達式進階模式*
+
+# 第 3 課：計算表達式進階模式
+
+## 3.1 回顧與本課目標
+
+在前兩課中，我們學習了：
+- **第 1 課**：計算表達式的直覺和內建表達式（`async`、`seq`、`query`）
+- **第 2 課**：自定義簡單的 `option` 和 `result` builder
+
+本課將探索更進階的計算表達式模式，這些模式在真實世界的函數式程式設計中非常實用：
+
+1. **Reader 模式**：依賴注入的函數式實現
+2. **State 模式**：純函數式的狀態傳遞
+3. **Validation 模式**：錯誤累積而非短路
+4. **組合多個效果**：如何在一個表達式中混合使用多個 builder
+
+---
+
+## 3.2 Reader 模式：依賴注入的函數式實現
+
+### 問題場景
+
+想像你有一個應用程式，許多函數都需要存取設定、資料庫連線、或服務實例。傳統的做法是：
+
+```fsharp
+// 傳統做法：顯式傳遞依賴
+let processOrder order dbConnection emailService logger =
+    // 使用 dbConnection, emailService, logger
+    // ...
+    result
+```
+
+這種做法會導致：
+- **參數爆炸**：每個函數都要帶一堆依賴參數
+- **組合困難**：組合兩個函數時要同時傳遞所有依賴
+
+### Reader 模式的核心思想
+
+Reader 模式把依賴封裝在一個型別中：`Reader<'env, 'a>` 表示一個**需要環境 `'env` 才能產生值 `'a` 的計算**。
+
+```fsharp
+// Reader 的定義
+type Reader<'env, 'a> = Reader of ('env -> 'a)
+
+module Reader =
+    let run (Reader f) env = f env
+    
+    let map f reader = Reader (fun env -> f (run reader env))
+    
+    let bind f reader = Reader (fun env -> 
+        let a = run reader env
+        run (f a) env)
+    
+    let ask = Reader id  // 取得環境本身
+    
+    let asks f = Reader (fun env -> f env)  // 取得環境的某個部分
+    
+    let return' x = Reader (fun _ -> x)
+```
+
+### 實作 ReaderBuilder
+
+```fsharp
+type ReaderBuilder() =
+    member _.Bind(reader, f) = Reader.bind f reader
+    member _.Return(x) = Reader.return' x
+    member _.ReturnFrom(reader) = reader
+    member _.Zero() = Reader.return' ()
+    
+    member _.Delay(f) = f()
+    member _.Run(f) = f()
+
+let reader = ReaderBuilder()
+```
+
+### 實戰範例：訂單處理系統
+
+```fsharp
+// 定義環境型別
+type AppConfig = {
+    DbConnectionString: string
+    SmtpServer: string
+    FromEmail: string
+    MaxDiscountPercent: float
+}
+
+type User = { Id: int; Name: string; Email: string; LoyaltyPoints: int }
+type Order = { Id: int; UserId: int; Amount: float; Items: string list }
+type Discount = { Percent: float; Reason: string }
+
+// 模擬資料庫操作
+let getUser userId = 
+    reader {
+        let! config = Reader.ask  // 取得環境
+        // 實際上這裡會使用 config.DbConnectionString
+        return { Id = userId; Name = "Alice"; Email = "alice@example.com"; LoyaltyPoints = 1000 }
+    }
+
+let getOrder orderId =
+    reader {
+        let! config = Reader.ask
+        return { Id = orderId; UserId = 1; Amount = 100.0; Items = ["item1"; "item2"] }
+    }
+
+// 計算折扣
+let calculateDiscount user order =
+    reader {
+        let! config = Reader.ask
+        
+        // 使用忠誠點數折扣
+        let loyaltyDiscount = 
+            float user.LoyaltyPoints / 1000.0 * 5.0  // 每1000點給5%折扣
+            |> min 20.0  // 最高20%
+        
+        // 使用設定檔中的最大折扣
+        let finalDiscount = 
+            if loyaltyDiscount > config.MaxDiscountPercent then
+                { Percent = config.MaxDiscountPercent; Reason = "Loyalty discount capped by policy" }
+            else
+                { Percent = loyaltyDiscount; Reason = "Loyalty points discount" }
+        
+        return finalDiscount
+    }
+
+// 發送郵件
+let sendEmail toAddress subject body =
+    reader {
+        let! config = Reader.ask
+        // 使用 config.SmtpServer 和 config.FromEmail
+        printfn "Sending email to %s via %s: %s - %s" 
+            toAddress config.SmtpServer subject body
+        return ()
+    }
+
+// 組合所有操作
+let processOrder orderId =
+    reader {
+        let! order = getOrder orderId
+        let! user = getUser order.UserId
+        let! discount = calculateDiscount user order
+        
+        let finalAmount = order.Amount * (1.0 - discount.Percent / 100.0)
+        
+        do! sendEmail user.Email "Order Processed" 
+            (sprintf "Your order total: %.2f (discount: %s)" finalAmount discount.Reason)
+        
+        return {| OrderId = order.Id; FinalAmount = finalAmount; Discount = discount |}
+    }
+
+// 執行
+let config = {
+    DbConnectionString = "Server=localhost;Database=Shop"
+    SmtpServer = "smtp.example.com"
+    FromEmail = "noreply@shop.com"
+    MaxDiscountPercent = 15.0
+}
+
+let result = processOrder 123 |> Reader.run config
+printfn "%A" result
+```
+
+### Reader 模式的優點
+
+- **依賴顯式化**：函數簽名明確表示它需要什麼環境
+- **組合性強**：可以輕鬆組合需要相同環境的計算
+- **測試友好**：可以傳入 mock 環境進行單元測試
+
+---
+
+## 3.3 State 模式：純函數式的狀態傳遞
+
+### 問題場景
+
+在純函數式程式設計中，我們避免可變狀態。但有些問題本質上就是狀態機，例如：
+- 計數器
+- 隨機數產生器
+- 狀態機（如遊戲狀態、工作流程）
+
+State 模式把狀態轉換封裝成一個型別：`State<'state, 'a>` 表示一個**接收初始狀態，回傳值和新狀態的計算**。
+
+```fsharp
+type State<'state, 'a> = State of ('state -> 'a * 'state)
+
+module State =
+    let run (State f) state = f state
+    
+    let map f state = State (fun s ->
+        let (a, newState) = run state s
+        (f a, newState))
+    
+    let bind f state = State (fun s ->
+        let (a, newState) = run state s
+        run (f a) newState)
+    
+    let get = State (fun s -> (s, s))
+    
+    let put newState = State (fun _ -> ((), newState))
+    
+    let modify f = State (fun s -> ((), f s))
+    
+    let return' x = State (fun s -> (x, s))
+```
+
+### 實作 StateBuilder
+
+```fsharp
+type StateBuilder() =
+    member _.Bind(state, f) = State.bind f state
+    member _.Return(x) = State.return' x
+    member _.ReturnFrom(state) = state
+    member _.Zero() = State.return' ()
+
+let state = StateBuilder()
+```
+
+### 實戰範例：銀行帳戶系統
+
+```fsharp
+// 定義帳戶狀態
+type Account = {
+    Balance: float
+    Transactions: string list
+    OverdraftLimit: float
+}
+
+type TransactionResult = 
+    | Success of string
+    | InsufficientFunds
+    | ExceedsOverdraft
+
+// 存款
+let deposit amount description =
+    state {
+        let! account = State.get
+        let newBalance = account.Balance + amount
+        let newTransactions = 
+            sprintf "Deposit: %.2f - %s" amount description :: account.Transactions
+        
+        do! State.put { account with Balance = newBalance; Transactions = newTransactions }
+        return Success (sprintf "Deposited %.2f" amount)
+    }
+
+// 提款
+let withdraw amount description =
+    state {
+        let! account = State.get
+        let newBalance = account.Balance - amount
+        
+        if newBalance < -account.OverdraftLimit then
+            return ExceedsOverdraft
+        elif newBalance < 0 then
+            let newTransactions = 
+                sprintf "Overdraft: %.2f - %s" amount description :: account.Transactions
+            do! State.put { account with Balance = newBalance; Transactions = newTransactions }
+            return Success (sprintf "Withdrew %.2f (overdraft)" amount)
+        else
+            let newTransactions = 
+                sprintf "Withdraw: %.2f - %s" amount description :: account.Transactions
+            do! State.put { account with Balance = newBalance; Transactions = newTransactions }
+            return Success (sprintf "Withdrew %.2f" amount)
+    }
+
+// 查詢餘額
+let getBalance =
+    state {
+        let! account = State.get
+        return account.Balance
+    }
+
+// 查詢交易歷史
+let getTransactions count =
+    state {
+        let! account = State.get
+        return account.Transactions |> List.take (min count account.Transactions.Length)
+    }
+
+// 複雜的業務流程
+let complexTransfer fromAccount toAccount amount =
+    state {
+        // 從第一個帳戶提款
+        let! withdrawResult = withdraw amount "Transfer out"
+        match withdrawResult with
+        | Success msg ->
+            // 提款成功，存入第二個帳戶
+            let! depositResult = deposit amount "Transfer in"
+            return sprintf "Transfer completed: %s, %s" msg depositResult
+        | ExceedsOverdraft ->
+            return "Transfer failed: Exceeds overdraft limit"
+        | InsufficientFunds ->
+            return "Transfer failed: Insufficient funds"
+    }
+
+// 使用範例
+let initialAccount = {
+    Balance = 1000.0
+    Transactions = []
+    OverdraftLimit = 500.0
+}
+
+// 執行一系列操作
+let finalAccount, results =
+    state {
+        let! r1 = deposit 500.0 "Salary"
+        let! r2 = withdraw 200.0 "Groceries"
+        let! r3 = withdraw 1500.0 "Rent"
+        let! balance = getBalance
+        let! recent = getTransactions 3
+        return (balance, [r1; r2; r3; sprintf "Final balance: %.2f" balance])
+    }
+    |> State.run initialAccount
+
+printfn "Final Balance: %.2f" finalAccount.Balance
+printfn "Results: %A" results
+printfn "All Transactions: %A" finalAccount.Transactions
+```
+
+### State 模式的應用場景
+
+- **工作流程引擎**：任務的狀態轉換
+- **遊戲開發**：遊戲狀態管理
+- **編譯器**：符號表管理
+- **模擬系統**：離散事件模擬
+
+---
+
+## 3.4 Validation 模式：錯誤累積
+
+### Option 和 Result 的侷限
+
+之前實作的 `option` 和 `result` builder 都是**短路**的：遇到第一個錯誤就停止。但在某些場景，我們需要**收集所有錯誤**，例如：
+- 表單驗證：顯示所有欄位的錯誤
+- 資料驗證：收集所有違反的規則
+
+### Validation 的實現
+
+```fsharp
+// Validation 型別：要嘛成功，要嘛累積錯誤
+type Validation<'a, 'err> = 
+    | Success of 'a
+    | Failure of 'err list
+
+module Validation =
+    let map f = function
+        | Success x -> Success (f x)
+        | Failure errs -> Failure errs
+    
+    let apply fVal xVal =
+        match fVal, xVal with
+        | Success f, Success x -> Success (f x)
+        | Failure errs1, Failure errs2 -> Failure (errs1 @ errs2)
+        | Failure errs, _ -> Failure errs
+        | _, Failure errs -> Failure errs
+    
+    let return' x = Success x
+    
+    let fail err = Failure [err]
+```
+
+### 實作 ValidationBuilder
+
+```fsharp
+type ValidationBuilder() =
+    member _.Bind(m, f) =
+        match m with
+        | Success x -> f x
+        | Failure errs -> Failure errs
+    
+    member _.Return(x) = Validation.return' x
+    member _.ReturnFrom(m) = m
+    member _.Zero() = Validation.return' ()
+    
+    // 關鍵：MergeSources 讓 and! 語法可以累積錯誤
+    member _.MergeSources(m1, m2) =
+        match m1, m2 with
+        | Success x, Success y -> Success (x, y)
+        | Failure e1, Failure e2 -> Failure (e1 @ e2)
+        | Failure e, _ -> Failure e
+        | _, Failure e -> Failure e
+
+let validation = ValidationBuilder()
+```
+
+### 實戰範例：使用者註冊驗證
+
+```fsharp
+type RegistrationData = {
+    Username: string
+    Email: string
+    Password: string
+    Age: int
+    Country: string
+}
+
+type ValidationError =
+    | UsernameTooShort
+    | UsernameContainsInvalidChars
+    | InvalidEmail
+    | PasswordTooShort
+    | PasswordMissingUppercase
+    | PasswordMissingNumber
+    | AgeTooYoung
+    | CountryNotSupported
+
+// 驗證函數
+let validateUsername username =
+    if username.Length < 3 then Failure [UsernameTooShort]
+    elif not (username |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_')) then
+        Failure [UsernameContainsInvalidChars]
+    else Success username
+
+let validateEmail email =
+    if email.Contains("@") && email.Contains(".") then Success email
+    else Failure [InvalidEmail]
+
+let validatePassword password =
+    let errors = []
+    if password.Length < 8 then errors @ [PasswordTooShort]
+    if not (password |> Seq.exists System.Char.IsUpper) then errors @ [PasswordMissingUppercase]
+    if not (password |> Seq.exists System.Char.IsDigit) then errors @ [PasswordMissingNumber]
+    if List.isEmpty errors then Success password
+    else Failure errors
+
+let validateAge age =
+    if age >= 18 then Success age
+    else Failure [AgeTooYoung]
+
+let validateCountry country =
+    let supported = ["TW"; "US"; "JP"; "KR"]
+    if List.contains country supported then Success country
+    else Failure [CountryNotSupported]
+
+// 組合所有驗證
+let validateRegistration username email password age country = validation {
+    let! validUsername = validateUsername username
+    and! validEmail = validateEmail email
+    and! validPassword = validatePassword password
+    and! validAge = validateAge age
+    and! validCountry = validateCountry country
+    
+    return {
+        Username = validUsername
+        Email = validEmail
+        Password = validPassword
+        Age = validAge
+        Country = validCountry
+    }
+}
+
+// 測試
+let testData = [
+    ("ab", "invalid-email", "weak", 15, "CN")
+    ("john_doe", "john@example.com", "StrongPass123", 25, "TW")
+    ("valid_user", "user@test.com", "Weak", 20, "US")
+]
+
+testData |> List.iter (fun (u, e, p, a, c) ->
+    printfn "\nTesting: %s, %s, %s, %d, %s" u e p a c
+    match validateRegistration u e p a c with
+    | Success data -> printfn "✓ Valid: %A" data
+    | Failure errors -> printfn "✗ Errors: %A" errors
+)
+```
+
+**輸出範例**：
+```
+Testing: ab, invalid-email, weak, 15, CN
+✗ Errors: [UsernameTooShort; InvalidEmail; PasswordTooShort; PasswordMissingUppercase; 
+            PasswordMissingNumber; AgeTooYoung; CountryNotSupported]
+
+Testing: john_doe, john@example.com, StrongPass123, 25, TW
+✓ Valid: { Username = "john_doe"; Email = "john@example.com"; ... }
+
+Testing: valid_user, user@test.com, Weak, 20, US
+✗ Errors: [PasswordTooShort; PasswordMissingUppercase; PasswordMissingNumber]
+```
+
+### Validation vs Result 的選擇
+
+| 情境 | 推薦 | 原因 |
+|------|------|------|
+| 依序操作（如資料庫查詢） | `Result` | 前一步失敗，後一步沒意義 |
+| 平行驗證（如表單輸入） | `Validation` | 使用者想知道所有錯誤 |
+| 混合場景 | `Result` + `Validation` | 先用 Validation 收集驗證錯誤，再執行依序操作 |
+
+---
+
+## 3.5 組合多個計算表達式
+
+### 問題場景
+
+真實應用經常需要同時處理多種效果，例如：
+- 非同步操作 + 錯誤處理：`Async<Result<...>>`
+- 狀態 + 錯誤處理：`State<Result<...>>`
+- Reader + Async + Result：`Reader<Async<Result<...>>>`
+
+### 解決方案：自定義組合 Builder
+
+```fsharp
+// 實例：AsyncResult Builder
+type AsyncResultBuilder() =
+    member _.Bind(m, f) = async {
+        let! result = m
+        match result with
+        | Ok x -> return! f x
+        | Error e -> return Error e
+    }
+    
+    member _.Return(x) = async { return Ok x }
+    member _.ReturnFrom(m) = m
+    member _.Zero() = async { return Ok () }
+    
+    member _.Delay(f) = f()
+    member _.Run(f) = async { return! f() }
+
+let asyncResult = AsyncResultBuilder()
+```
+
+### 使用範例
+
+```fsharp
+type DbError = ConnectionError | QueryError of string
+
+let fetchUser id = async {
+    // 模擬資料庫查詢
+    if id <= 0 then return Error (QueryError "Invalid id")
+    else return Ok {| Id = id; Name = "User" + string id |}
+}
+
+let fetchOrders userId = async {
+    // 模擬 API 呼叫
+    if userId = 0 then return Error (QueryError "User not found")
+    else return Ok [1; 2; 3]
+}
+
+let calculateTotal orders = async {
+    // 模擬計算
+    return Ok (List.sum orders)
+}
+
+let getUserSummary userId = asyncResult {
+    let! user = fetchUser userId
+    let! orders = fetchOrders user.Id
+    let! total = calculateTotal orders
+    return {| User = user; OrderCount = List.length orders; Total = total |}
+}
+
+// 執行
+getUserSummary 1 |> Async.RunSynchronously |> printfn "%A"  // Ok
+getUserSummary -1 |> Async.RunSynchronously |> printfn "%A" // Error
+```
+
+### 更通用的做法：Monad Transformer
+
+雖然我們要到第 7 課才會詳細介紹，但可以預告：FSharpPlus 的 Monad Transformer 可以讓我們組合任意多個效果，而不需要為每個組合手寫 builder。
+
+```fsharp
+// 使用 FSharpPlus（預覽）
+open FSharpPlus.Data
+
+let getUserSummary userId = monad {
+    let! user = fetchUser userId |> AsyncResultT.lift
+    let! orders = fetchOrders user.Id |> AsyncResultT.lift
+    let! total = calculateTotal orders |> AsyncResultT.lift
+    return {| User = user; OrderCount = List.length orders; Total = total |}
+} |> AsyncResultT.run
+```
+
+---
+
+## 3.6 實作練習：電子商務訂單系統
+
+### 需求
+
+實作一個電子商務的訂單處理系統，需要處理：
+- 驗證訂單資料（使用 `Validation` 模式）
+- 庫存檢查（使用 `State` 模式）
+- 計算價格（使用 `Reader` 模式讀取價格規則）
+- 非同步處理支付（使用 `Async`）
+
+### 步驟 1：定義型別
+
+```fsharp
+// 訂單項目
+type OrderItem = {
+    ProductId: string
+    Quantity: int
+}
+
+type Order = {
+    OrderId: string
+    Items: OrderItem list
+    UserId: string
+    CouponCode: string option
+}
+
+// 錯誤型別
+type ValidationError =
+    | EmptyOrder
+    | InvalidProduct of string
+    | InvalidQuantity of int
+    | InvalidCoupon of string
+
+type StockError =
+    | InsufficientStock of string * int  // product, available
+    | ProductNotFound of string
+
+type PaymentError =
+    | PaymentFailed of string
+    | InvalidPaymentMethod
+
+// 環境（Reader 用）
+type PricingConfig = {
+    TaxRate: float
+    ShippingCost: float
+    DiscountRules: Map<string, float>  // coupon -> discount percentage
+}
+
+// 庫存狀態（State 用）
+type StockState = Map<string, int>
+
+// 最終結果
+type OrderResult = {
+    OrderId: string
+    Items: (string * int * float) list  // product, quantity, unit price
+    Subtotal: float
+    Discount: float
+    Tax: float
+    Shipping: float
+    Total: float
+}
+```
+
+### 步驟 2：實作驗證層（Validation）
+
+```fsharp
+let validateOrder (order: Order) = validation {
+    // 檢查訂單不為空
+    do! if List.isEmpty order.Items 
+        then Validation.fail EmptyOrder
+        else Validation.return' ()
+    
+    // 檢查每個項目
+    let! validItems = 
+        order.Items 
+        |> List.map (fun item -> validation {
+            if item.Quantity <= 0 then 
+                return! Validation.fail (InvalidQuantity item.Quantity)
+            // 假設我們有產品驗證
+            elif item.ProductId.Length <> 10 then
+                return! Validation.fail (InvalidProduct item.ProductId)
+            else
+                return item
+        })
+        |> List.sequence  // 需要實作 sequence 函數
+    
+    // 驗證優惠券
+    let! validCoupon = 
+        match order.CouponCode with
+        | Some code when code.Length <> 8 -> Validation.fail (InvalidCoupon code)
+        | Some code -> Validation.return' (Some code)
+        | None -> Validation.return' None
+    
+    return { order with Items = validItems; CouponCode = validCoupon }
+}
+```
+
+### 步驟 3：實作庫存檢查（State）
+
+```fsharp
+let checkStock (order: Order) = state {
+    let! stock = State.get
+    let mutable newStock = stock
+    
+    let results = 
+        order.Items |> List.map (fun item ->
+            match Map.tryFind item.ProductId stock with
+            | Some available when available >= item.Quantity ->
+                newStock <- Map.add item.ProductId (available - item.Quantity) newStock
+                Ok item
+            | Some available -> 
+                Error (InsufficientStock (item.ProductId, available))
+            | None -> 
+                Error (ProductNotFound item.ProductId)
+        )
+    
+    do! State.put newStock
+    
+    if List.exists (function Error _ -> true | _ -> false) results then
+        let errors = results |> List.choose (function Error e -> Some e | _ -> None)
+        return Error errors
+    else
+        return Ok order
+}
+```
+
+### 步驟 4：實作價格計算（Reader）
+
+```fsharp
+let getProductPrice productId = 
+    reader {
+        // 假設從資料庫或服務獲取價格
+        let! config = Reader.ask
+        // 簡化：根據產品 ID 的某個規則
+        let price = 
+            match productId.[0] with
+            | 'A' -> 100.0
+            | 'B' -> 200.0
+            | _ -> 50.0
+        return price
+    }
+
+let calculatePrice (order: Order) = reader {
+    let! config = Reader.ask
+    
+    // 計算每個項目的價格
+    let! itemsWithPrice = 
+        order.Items 
+        |> List.map (fun item -> reader {
+            let! price = getProductPrice item.ProductId
+            return (item.ProductId, item.Quantity, price)
+        })
+        |> List.sequenceReader  // 需要實作
+    
+    let subtotal = itemsWithPrice |> List.sumBy (fun (_, q, p) -> float q * p)
+    
+    // 計算折扣
+    let discount = 
+        match order.CouponCode with
+        | Some code -> 
+            match Map.tryFind code config.DiscountRules with
+            | Some rate -> subtotal * rate / 100.0
+            | None -> 0.0
+        | None -> 0.0
+    
+    let afterDiscount = subtotal - discount
+    let tax = afterDiscount * config.TaxRate
+    let total = afterDiscount + tax + config.ShippingCost
+    
+    return {
+        OrderId = order.OrderId
+        Items = itemsWithPrice
+        Subtotal = subtotal
+        Discount = discount
+        Tax = tax
+        Shipping = config.ShippingCost
+        Total = total
+    }
+}
+```
+
+### 步驟 5：組合所有層次
+
+```fsharp
+type OrderProcessingBuilder() =
+    member _.Bind(m, f) = 
+        match m with
+        | Ok order -> 
+            // 這裡需要組合 Reader、State、Async
+            // 簡化版本，實際需要使用 Transformer
+            f order
+        | Error e -> Error e
+    
+    member _.Return(x) = Ok x
+
+let processOrder = OrderProcessingBuilder()
+
+// 完整的處理流程
+let processCompleteOrder order initialStock config = async {
+    // Step 1: 驗證
+    match validateOrder order with
+    | Failure errors -> return Error errors
+    | Success validOrder ->
+        
+        // Step 2: 檢查庫存（State）
+        let stockResult, finalStock = 
+            checkStock validOrder |> State.run initialStock
+        
+        match stockResult with
+        | Error stockErrors -> return Error stockErrors
+        | Ok orderWithStock ->
+            
+            // Step 3: 計算價格（Reader）
+            let priceResult = calculatePrice orderWithStock |> Reader.run config
+            
+            // Step 4: 非同步支付處理（簡化）
+            printfn "Processing payment for total: %.2f" priceResult.Total
+            do! Async.Sleep 1000  // 模擬非同步操作
+            
+            return Ok (priceResult, finalStock)
+}
+```
+
+### 挑戰性練習
+
+1. **實作 `List.sequence` 函數**，用於 Validation 組合
+2. **實作 `List.sequenceReader` 函數**，用於 Reader 組合
+3. **重構使用 Monad Transformer**（參考第 7 課）
+4. **加入日誌效果**：記錄每個步驟
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **Reader 模式**：將依賴注入封裝成可組合的計算
+2. **State 模式**：純函數式的狀態管理
+3. **Validation 模式**：錯誤累積的驗證流程
+4. **效果組合**：如何設計 Builder 來組合多種效果
+
+### 三種模式對比
+
+| 模式 | 核心型別 | 用途 | 關鍵方法 |
+|------|---------|------|----------|
+| Reader | `Reader<'env, 'a>` | 依賴注入 | `ask`, `asks` |
+| State | `State<'state, 'a>` | 狀態管理 | `get`, `put`, `modify` |
+| Validation | `Validation<'a, 'err>` | 錯誤累積 | `MergeSources` |
+
+### 設計原則
+
+- **單一責任**：每個 builder 處理一種效果
+- **可組合性**：Builder 可以互相嵌套使用
+- **顯式化**：效果在型別中明確表示
+
+### 下一課預告
+
+第 4 課我們將深入探討**處理多種效果的疊加**：
+- 真實世界的 `Async<Result<...>>` 巢狀問題
+- 手動 unwrap 的痛苦
+- 如何設計組合 Builder（如 `asyncResult`）
+- 通用 Transformer 模式的前奏
+
+---
+
+## 練習題
+
+1. **實作一個 `Logger` builder**，可以記錄執行步驟的訊息
+
+   ```fsharp
+   // 目標用法
+   let loggedCalc = logger {
+       do! log "Starting calculation"
+       let! x = getValue "x"
+       do! log (sprintf "Got x = %d" x)
+       let! y = getValue "y"
+       do! log (sprintf "Got y = %d" y)
+       return x + y
+   }
+   // 輸出：["Starting calculation"; "Got x = 5"; "Got y = 3"]
+   ```
+
+2. **擴展 State builder**，支援 `for` 迴圈
+
+   ```fsharp
+   let processMultiple orders = state {
+       for order in orders do
+           let! result = processOrder order
+           do! log (sprintf "Processed order: %A" result)
+       return ()
+   }
+   ```
+
+3. **結合 Reader 和 State**，實作一個依賴注入的狀態機
+
+   ```fsharp
+   // 環境包含日誌器，狀態是計數器
+   type Env = { Logger: string -> unit }
+   type CounterState = int
+   
+   let increment = readerState {
+       let! env = ask
+       do! modify ((+) 1)
+       let! count = get
+       do! lift (env.Logger (sprintf "Count: %d" count))
+       return count
+   }
+   ```
+
+---
+
+*下一課：第 4 課 - 處理多種效果的疊加*
