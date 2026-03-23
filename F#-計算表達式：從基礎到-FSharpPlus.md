@@ -1977,3 +1977,819 @@ let processCompleteOrder order initialStock config = async {
 ---
 
 *下一課：第 4 課 - 處理多種效果的疊加*
+
+# 第 4 課：處理多種效果的疊加
+
+## 4.1 問題場景：真實世界的巢狀地獄
+
+在前三課中，我們學會了處理單一效果：
+- `async` 處理非同步
+- `option`/`result` 處理可能失敗
+- `reader` 處理依賴注入
+- `state` 處理狀態
+
+但在真實世界中，我們經常需要**同時處理多種效果**。例如：
+
+```fsharp
+// 一個典型的業務邏輯
+let getUserProfile userId =
+    async {  // 非同步
+        let! user = db.GetUser userId  // Async<User>
+        match user with
+        | None -> return None  // Option
+        | Some u ->
+            let! orders = db.GetOrders u.Id  // Async<Order list>
+            let! permissions = auth.GetPermissions u.Role  // Async<Permission list>
+            return Some { User = u; Orders = orders; Permissions = permissions }
+    }
+```
+
+這個函數的簽名是 `Async<Option<UserProfile>>`，也就是 `Async<Option<'a>>`。
+
+當我們想要組合多個這樣的操作時，問題就來了：
+
+```fsharp
+// 巢狀的 Async<Option<...>>
+let getOrderDetails userId orderId = async {
+    let! userOption = getUserProfile userId
+    match userOption with
+    | None -> return None
+    | Some user ->
+        let! orderOption = async {
+            let! order = db.GetOrder orderId
+            match order with
+            | None -> return None
+            | Some o ->
+                if o.UserId <> userId then return None
+                else return Some o
+        }
+        match orderOption with
+        | None -> return None
+        | Some order ->
+            let! items = db.GetOrderItems orderId
+            return Some { User = user; Order = order; Items = items }
+}
+```
+
+這就是**巢狀地獄**！而且這還只是兩個效果的疊加（`Async` + `Option`）。
+
+---
+
+## 4.2 手動 unwrap 的痛苦
+
+讓我們用一個更完整的例子來體會這種痛苦。
+
+### 場景：電子商務訂單處理
+
+假設我們有以下函數：
+
+```fsharp
+// 模擬型別
+type User = { Id: int; Name: string; Email: string; Balance: float }
+type Product = { Id: string; Name: string; Price: float; Stock: int }
+type Order = { Id: string; UserId: int; Items: (string * int) list; Total: float }
+
+// 可能失敗的函數（回傳 Result）
+let validateUser (userId: int) : Result<User, string> =
+    if userId <= 0 then Error "Invalid user id"
+    else Ok { Id = userId; Name = "Alice"; Email = "alice@test.com"; Balance = 1000.0 }
+
+let validateProduct (productId: string) : Result<Product, string> =
+    if productId = "" then Error "Invalid product id"
+    else Ok { Id = productId; Name = "Product"; Price = 100.0; Stock = 10 }
+
+let checkStock (product: Product) (quantity: int) : Result<int, string> =
+    if quantity <= 0 then Error "Invalid quantity"
+    elif quantity > product.Stock then Error "Insufficient stock"
+    else Ok (product.Stock - quantity)
+
+// 非同步函數（回傳 Async）
+let processPayment (user: User) (amount: float) : Async<Result<string, string>> = async {
+    // 模擬支付處理
+    do! Async.Sleep 100
+    if user.Balance >= amount then
+        return Ok "Payment successful"
+    else
+        return Error "Insufficient balance"
+}
+
+let updateInventory (productId: string) (quantity: int) : Async<Result<unit, string>> = async {
+    do! Async.Sleep 50
+    return Ok ()
+}
+
+let sendConfirmationEmail (user: User) (order: Order) : Async<Result<unit, string>> = async {
+    do! Async.Sleep 100
+    return Ok ()
+}
+
+// 現在，讓我們組合這些操作
+```
+
+### 手動 unwrap 版本
+
+```fsharp
+let placeOrder userId productId quantity = async {
+    // Step 1: 驗證使用者
+    match validateUser userId with
+    | Error err -> return Error err
+    | Ok user ->
+        
+        // Step 2: 驗證產品
+        match validateProduct productId with
+        | Error err -> return Error err
+        | Ok product ->
+            
+            // Step 3: 檢查庫存
+            match checkStock product quantity with
+            | Error err -> return Error err
+            | Ok newStock ->
+                
+                // Step 4: 計算總價
+                let total = product.Price * float quantity
+                
+                // Step 5: 處理付款（非同步）
+                let! paymentResult = processPayment user total
+                match paymentResult with
+                | Error err -> return Error err
+                | Ok paymentMsg ->
+                    
+                    // Step 6: 更新庫存（非同步）
+                    let! inventoryResult = updateInventory productId quantity
+                    match inventoryResult with
+                    | Error err -> return Error err
+                    | Ok () ->
+                        
+                        // Step 7: 建立訂單
+                        let order = {
+                            Id = System.Guid.NewGuid().ToString()
+                            UserId = userId
+                            Items = [(productId, quantity)]
+                            Total = total
+                        }
+                        
+                        // Step 8: 發送郵件（非同步）
+                        let! emailResult = sendConfirmationEmail user order
+                        match emailResult with
+                        | Error err -> return Error err
+                        | Ok () ->
+                            
+                            return Ok (order, paymentMsg)
+}
+```
+
+這段程式碼的問題：
+
+1. **深層嵌套**：8 層嵌套，每多一個步驟就往右移
+2. **重複的錯誤處理**：每個步驟都要 match
+3. **業務邏輯淹沒**：真正的業務邏輯被錯誤處理和 Async 操作淹沒
+4. **難以維護**：加入新步驟需要重構整個函數
+5. **難以測試**：難以單獨測試某個路徑
+
+---
+
+## 4.3 實作組合 Builder：AsyncResult
+
+為了解決這個問題，我們可以建立一個組合 builder，同時處理 `Async` 和 `Result`。
+
+### AsyncResult Builder 的實作
+
+```fsharp
+type AsyncResultBuilder() =
+    // Bind 是核心：處理 Async<Result<'a, 'e>>
+    member _.Bind(m, f) = async {
+        let! result = m  // 先解開 Async
+        match result with
+        | Ok x -> return! f x  // 如果是 Ok，繼續執行 f
+        | Error e -> return Error e  // 如果是 Error，直接返回
+    }
+    
+    // Return：包裝成 Async<Result<_, _>>
+    member _.Return(x) = async { return Ok x }
+    
+    // ReturnFrom：直接使用已有的 Async<Result<_, _>>
+    member _.ReturnFrom(m) = m
+    
+    // Zero：用於空表達式
+    member _.Zero() = async { return Ok () }
+    
+    // Delay 和 Run：控制求值時機
+    member _.Delay(f) = f()
+    member _.Run(f) = async { return! f() }
+    
+    // Combine：用於 if 表達式
+    member _.Combine(m1, m2) = async {
+        let! result1 = m1
+        match result1 with
+        | Ok _ -> return! m2
+        | Error e -> return Error e
+    }
+    
+    // While：用於 while 迴圈
+    member _.While(guard, body) =
+        if guard() then
+            async {
+                let! result = body
+                match result with
+                | Ok _ -> return! this.While(guard, body)
+                | Error e -> return Error e
+            }
+        else
+            this.Zero()
+    
+    // TryWith：異常處理
+    member _.TryWith(body, handler) =
+        async {
+            try
+                return! body()
+            with ex ->
+                return! handler ex
+        }
+    
+    // TryFinally：資源清理
+    member _.TryFinally(body, compensation) =
+        async {
+            try
+                return! body()
+            finally
+                compensation()
+        }
+    
+    // Use：自動資源管理
+    member _.Use(disposable: #System.IDisposable, f) =
+        try
+            f disposable
+        finally
+            match disposable with
+            | null -> ()
+            | d -> d.Dispose()
+
+let asyncResult = AsyncResultBuilder()
+```
+
+### 使用 AsyncResult 重構
+
+現在讓我們用 `asyncResult` 重寫 `placeOrder`：
+
+```fsharp
+let placeOrder userId productId quantity = asyncResult {
+    // 驗證使用者（自動處理 Result）
+    let! user = validateUser userId |> AsyncResult.returnM
+    
+    // 驗證產品
+    let! product = validateProduct productId |> AsyncResult.returnM
+    
+    // 檢查庫存
+    let! newStock = checkStock product quantity |> AsyncResult.returnM
+    
+    // 計算總價
+    let total = product.Price * float quantity
+    
+    // 處理付款（已經是 Async<Result<...>>）
+    let! paymentMsg = processPayment user total
+    
+    // 更新庫存
+    do! updateInventory productId quantity
+    
+    // 建立訂單
+    let order = {
+        Id = System.Guid.NewGuid().ToString()
+        UserId = userId
+        Items = [(productId, quantity)]
+        Total = total
+    }
+    
+    // 發送郵件
+    do! sendConfirmationEmail user order
+    
+    return (order, paymentMsg)
+}
+```
+
+**魔法般的改進**：
+- 從 8 層嵌套變成 14 行直線程式碼
+- 錯誤處理自動化
+- 業務邏輯一目瞭然
+- 易於修改和擴展
+
+---
+
+## 4.4 AsyncResult 的輔助函數
+
+為了讓 `asyncResult` 更易用，我們需要一些輔助函數：
+
+```fsharp
+module AsyncResult =
+    // 將純 Result 提升到 AsyncResult
+    let returnM result = async { return result }
+    
+    // 將純值提升到 AsyncResult
+    let pure x = async { return Ok x }
+    
+    // 將 Async 提升到 AsyncResult
+    let liftAsync asyncOp = async {
+        let! x = asyncOp
+        return Ok x
+    }
+    
+    // 將可能拋異常的同步操作轉換
+    let trySync f = async {
+        try
+            return Ok (f())
+        with ex ->
+            return Error ex.Message
+    }
+    
+    // 組合多個 AsyncResult
+    let sequence results = 
+        let rec loop acc = function
+            | [] -> async { return List.rev acc |> Ok }
+            | head::tail -> asyncResult {
+                let! x = head
+                let! xs = loop (x::acc) tail
+                return x::xs
+            }
+        loop [] results
+    
+    // 錯誤時的重試機制
+    let retry times delay operation = asyncResult {
+        let rec loop attempt = asyncResult {
+            let! result = operation
+            match result with
+            | Ok x -> return x
+            | Error e when attempt < times ->
+                do! Async.Sleep delay |> liftAsync
+                return! loop (attempt + 1)
+            | Error e -> return! Error e
+        }
+        return! loop 1
+    }
+    
+    // 並行執行多個 AsyncResult
+    let parallel operations = async {
+        let! results = 
+            operations
+            |> List.map Async.StartAsTask
+            |> Async.AwaitTask
+        
+        if results |> Array.exists (function Error _ -> true | _ -> false) then
+            let errors = results |> Array.choose (function Error e -> Some e | _ -> false)
+            return Error (System.String.Join(", ", errors))
+        else
+            let successes = results |> Array.choose (function Ok x -> Some x | _ -> None)
+            return Ok (successes |> Array.toList)
+    }
+```
+
+### 使用輔助函數的範例
+
+```fsharp
+// 並行處理多個產品
+let placeBulkOrder userId productQuantities = asyncResult {
+    let! products = 
+        productQuantities
+        |> List.map (fun (productId, quantity) -> asyncResult {
+            let! product = validateProduct productId |> returnM
+            let! newStock = checkStock product quantity |> returnM
+            return (product, quantity, newStock)
+        })
+        |> AsyncResult.parallel  // 並行執行
+    
+    let total = products |> List.sumBy (fun (p, q, _) -> p.Price * float q)
+    
+    let! paymentMsg = processPayment userId total
+    let! _ = products |> List.map (fun (p, q, _) -> updateInventory p.Id q) |> AsyncResult.sequence
+    
+    return (products, total, paymentMsg)
+}
+```
+
+---
+
+## 4.5 其他常見的組合
+
+### AsyncOption Builder
+
+```fsharp
+type AsyncOptionBuilder() =
+    member _.Bind(m, f) = async {
+        let! opt = m
+        match opt with
+        | Some x -> return! f x
+        | None -> return None
+    }
+    
+    member _.Return(x) = async { return Some x }
+    member _.ReturnFrom(m) = m
+    member _.Zero() = async { return None }
+    
+    member _.Delay(f) = f()
+    member _.Run(f) = async { return! f() }
+
+let asyncOption = AsyncOptionBuilder()
+```
+
+### ReaderAsyncResult Builder（三種效果疊加）
+
+```fsharp
+// 環境型別
+type AppEnv = {
+    DbConnection: string
+    AuthToken: string
+    Log: string -> unit
+}
+
+type ReaderAsyncResultBuilder() =
+    member _.Bind(m, f) = 
+        Reader (fun env -> asyncResult {
+            let! x = Reader.run m env  // 解開 Reader
+            return! Reader.run (f x) env  // 繼續
+        })
+    
+    member _.Return(x) = Reader (fun _ -> asyncResult { return x })
+    member _.ReturnFrom(m) = m
+    
+    member _.Zero() = Reader (fun _ -> asyncResult { return () })
+
+let readerAsyncResult = ReaderAsyncResultBuilder()
+
+// 使用範例
+let getUserProfile userId = readerAsyncResult {
+    let! env = Reader.ask  // 取得環境
+    do! env.Log "Fetching user" |> asyncResult
+    
+    // 使用環境中的 DbConnection
+    let! user = fetchUser userId  // 假設這個回傳 AsyncResult
+    return user
+}
+```
+
+---
+
+## 4.6 實戰案例：完整的訂單系統
+
+讓我們用 `asyncResult` 實作一個完整的訂單系統：
+
+```fsharp
+// 定義錯誤型別
+type OrderError =
+    | UserNotFound of int
+    | ProductNotFound of string
+    | InsufficientStock of string * int
+    | PaymentFailed of string
+    | InventoryUpdateFailed of string
+    | EmailSendFailed of string
+
+// 資料存取層
+module Db =
+    let getUser id = async {
+        // 模擬資料庫查詢
+        if id = 1 then
+            return Ok { Id = 1; Name = "Alice"; Email = "alice@test.com"; Balance = 1000.0 }
+        else
+            return Error (UserNotFound id)
+    }
+    
+    let getProduct id = async {
+        if id = "P001" then
+            return Ok { Id = "P001"; Name = "Laptop"; Price = 999.99; Stock = 5 }
+        elif id = "P002" then
+            return Ok { Id = "P002"; Name = "Mouse"; Price = 29.99; Stock = 20 }
+        else
+            return Error (ProductNotFound id)
+    }
+    
+    let updateStock productId quantity = async {
+        // 模擬更新庫存
+        if quantity > 0 then
+            return Ok ()
+        else
+            return Error (InventoryUpdateFailed "Invalid quantity")
+    }
+
+// 支付服務
+module Payment =
+    let processPayment userId amount = async {
+        // 模擬支付處理
+        if amount <= 1000.0 then
+            return Ok "Payment processed"
+        else
+            return Error (PaymentFailed "Amount too high")
+    }
+
+// 郵件服務
+module Email =
+    let sendConfirmation user order = async {
+        if user.Email <> "" then
+            return Ok ()
+        else
+            return Error (EmailSendFailed "Invalid email")
+    }
+
+// 業務邏輯層
+let processOrder userId productId quantity = asyncResult {
+    // 獲取使用者
+    let! user = Db.getUser userId |> AsyncResult.liftAsync
+    
+    // 獲取產品
+    let! product = Db.getProduct productId |> AsyncResult.liftAsync
+    
+    // 檢查庫存
+    do! if quantity > product.Stock then
+            asyncResult { return! Error (InsufficientStock (productId, product.Stock)) }
+        else
+            asyncResult { return () }
+    
+    // 計算總價
+    let total = product.Price * float quantity
+    
+    // 處理付款
+    let! paymentResult = Payment.processPayment userId total |> AsyncResult.liftAsync
+    
+    // 更新庫存
+    do! Db.updateStock productId (product.Stock - quantity) |> AsyncResult.liftAsync
+    
+    // 建立訂單
+    let order = {
+        Id = System.Guid.NewGuid().ToString()
+        UserId = userId
+        Items = [(productId, quantity)]
+        Total = total
+    }
+    
+    // 發送確認郵件
+    do! Email.sendConfirmation user order |> AsyncResult.liftAsync
+    
+    return order
+}
+
+// 進階功能：批量訂單
+let processBulkOrder userId items = asyncResult {
+    // 並行驗證所有產品
+    let! validatedItems = 
+        items
+        |> List.map (fun (productId, quantity) -> asyncResult {
+            let! product = Db.getProduct productId |> AsyncResult.liftAsync
+            do! if quantity > product.Stock then
+                    Error (InsufficientStock (productId, product.Stock))
+                else
+                    Ok ()
+            return (product, quantity)
+        })
+        |> AsyncResult.parallel
+    
+    // 計算總價
+    let total = validatedItems |> List.sumBy (fun (p, q) -> p.Price * float q)
+    
+    // 一次付款
+    let! paymentResult = Payment.processPayment userId total |> AsyncResult.liftAsync
+    
+    // 批量更新庫存
+    let! updateResults = 
+        validatedItems
+        |> List.map (fun (p, q) -> 
+            Db.updateStock p.Id (p.Stock - q) |> AsyncResult.liftAsync)
+        |> AsyncResult.sequence
+    
+    // 建立訂單
+    let order = {
+        Id = System.Guid.NewGuid().ToString()
+        UserId = userId
+        Items = items
+        Total = total
+    }
+    
+    // 發送郵件
+    let! user = Db.getUser userId |> AsyncResult.liftAsync
+    do! Email.sendConfirmation user order |> AsyncResult.liftAsync
+    
+    return order
+}
+
+// 測試
+let test() = async {
+    printfn "=== 單一訂單 ==="
+    match! processOrder 1 "P001" 2 with
+    | Ok order -> printfn "Order placed: %A" order
+    | Error err -> printfn "Error: %A" err
+    
+    printfn "\n=== 批量訂單 ==="
+    let items = [("P001", 1); ("P002", 3)]
+    match! processBulkOrder 1 items with
+    | Ok order -> printfn "Bulk order placed: %A" order
+    | Error err -> printfn "Error: %A" err
+}
+
+// 執行
+test() |> Async.RunSynchronously
+```
+
+---
+
+## 4.7 實作練習：購物車系統
+
+### 需求
+
+實作一個購物車系統，需要處理：
+1. 加入商品到購物車（可能失敗）
+2. 套用優惠券（可能失敗）
+3. 計算運費（需要地理位置）
+4. 結帳（非同步支付）
+
+### 步驟 1：定義型別
+
+```fsharp
+type CartItem = { ProductId: string; Quantity: int; Price: float }
+type Cart = { Items: CartItem list; CouponCode: string option; UserId: int }
+
+type Address = { Country: string; City: string; ZipCode: string }
+type ShippingCost = float
+
+type CheckoutResult = { OrderId: string; Total: float; Shipping: float; Discount: float }
+
+type CheckoutError =
+    | CartEmpty
+    | InvalidCoupon of string
+    | InvalidAddress
+    | ShippingUnavailable of string
+    | PaymentError of string
+```
+
+### 步驟 2：實作輔助函數
+
+```fsharp
+// 驗證購物車
+let validateCart (cart: Cart) = asyncResult {
+    if List.isEmpty cart.Items then
+        return! Error CartEmpty
+    else
+        return cart
+}
+
+// 計算折扣
+let calculateDiscount (cart: Cart) = asyncResult {
+    match cart.CouponCode with
+    | Some "SAVE10" -> 
+        let subtotal = cart.Items |> List.sumBy (fun i -> i.Price * float i.Quantity)
+        return subtotal * 0.1
+    | Some "SAVE20" ->
+        let subtotal = cart.Items |> List.sumBy (fun i -> i.Price * float i.Quantity)
+        return subtotal * 0.2
+    | Some invalid ->
+        return! Error (InvalidCoupon invalid)
+    | None ->
+        return 0.0
+}
+
+// 計算運費（模擬需要地址）
+let calculateShipping (address: Address) (cart: Cart) = asyncResult {
+    // 模擬運費計算 API
+    match address.Country with
+    | "TW" -> return 100.0
+    | "US" -> return 500.0
+    | "JP" -> return 300.0
+    | _ -> return! Error (ShippingUnavailable address.Country)
+}
+
+// 處理支付
+let processPayment userId amount = async {
+    // 模擬支付
+    do! Async.Sleep 500
+    if amount <= 10000.0 then
+        return Ok "Payment successful"
+    else
+        return Error (PaymentError "Amount exceeds limit")
+}
+
+// 建立訂單
+let createOrder userId cart total discount shipping = 
+    let orderId = System.Guid.NewGuid().ToString()
+    { OrderId = orderId; Total = total; Shipping = shipping; Discount = discount }
+```
+
+### 步驟 3：組合所有操作
+
+```fsharp
+let checkout (userId: int) (cart: Cart) (address: Address) = asyncResult {
+    // 驗證購物車
+    let! validCart = validateCart cart
+    
+    // 計算小計
+    let subtotal = validCart.Items |> List.sumBy (fun i -> i.Price * float i.Quantity)
+    
+    // 計算折扣
+    let! discount = calculateDiscount validCart
+    
+    // 計算運費
+    let! shipping = calculateShipping address validCart
+    
+    // 計算總價
+    let total = subtotal - discount + shipping
+    
+    // 處理支付
+    let! paymentResult = processPayment userId total |> AsyncResult.liftAsync
+    
+    // 建立訂單
+    let order = createOrder userId validCart total discount shipping
+    
+    return order
+}
+```
+
+### 步驟 4：測試
+
+```fsharp
+let testCart = {
+    Items = [
+        { ProductId = "P001"; Quantity = 2; Price = 100.0 }
+        { ProductId = "P002"; Quantity = 1; Price = 50.0 }
+    ]
+    CouponCode = Some "SAVE10"
+    UserId = 1
+}
+
+let testAddress = { Country = "TW"; City = "Taipei"; ZipCode = "100" }
+
+let test() = async {
+    match! checkout 1 testCart testAddress with
+    | Ok order -> 
+        printfn "Checkout successful!"
+        printfn "Order ID: %s" order.OrderId
+        printfn "Subtotal: 250.0"
+        printfn "Discount: 25.0"
+        printfn "Shipping: 100.0"
+        printfn "Total: 325.0"
+    | Error err ->
+        printfn "Checkout failed: %A" err
+}
+
+test() |> Async.RunSynchronously
+```
+
+### 進階挑戰
+
+1. **加入庫存檢查**：在 checkout 時檢查商品庫存
+2. **並行處理多個商品**：同時驗證所有商品的庫存
+3. **重試機制**：支付失敗時自動重試
+4. **日誌記錄**：在關鍵步驟記錄日誌
+5. **回滾機制**：如果支付成功但更新庫存失敗，需要回滾支付
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **巢狀效果的問題**：多個效果疊加時，手動 unwrap 會導致程式碼難以維護
+2. **組合 Builder 模式**：如何設計同時處理多種效果的計算表達式
+3. **AsyncResult Builder**：一個實用的組合，解決了最常見的 Async + Result 場景
+4. **輔助函數**：如何讓組合 Builder 更易用（lift、sequence、parallel 等）
+5. **實戰應用**：用組合 Builder 實作完整的訂單系統
+
+### 關鍵概念
+
+- **效果疊加**：`Async<Result<'a, 'e>>` 是兩種效果的組合
+- **組合 Builder**：在 Bind 中處理多層 unwrap
+- **提升函數**：`lift`、`returnM` 等將純值或單一效果提升到組合效果中
+
+### 常見的組合模式
+
+| 組合 | 用途 | Builder 名稱 |
+|------|------|--------------|
+| `Async<Result<'a, 'e>>` | 非同步操作，可能失敗 | `asyncResult` |
+| `Async<Option<'a>>` | 非同步操作，可能沒有值 | `asyncOption` |
+| `Reader<Async<Result<...>>>` | 依賴注入 + 非同步 + 錯誤 | `readerAsyncResult` |
+| `State<Result<...>>` | 狀態 + 錯誤 | `stateResult` |
+
+### 設計原則
+
+1. **單一職責**：每個 builder 處理一組特定的效果組合
+2. **可組合性**：Builder 本身可以進一步組合
+3. **錯誤處理統一**：錯誤路徑在 Bind 中統一處理
+
+### 下一課預告
+
+第 5 課我們將探討**計算表達式的設計模式與最佳實踐**：
+- 常見模式重構
+- 效能考量
+- 資源管理
+- 單元測試計算表達式
+- 何時該自定義 builder，何時該用現成的
+
+---
+
+## 練習題
+
+1. **實作 `asyncOption` builder**，並用它重構一個非同步查找的函數
+
+2. **實作 `result` builder 的 `retry` 函數**，用於重試可能失敗的操作
+
+3. **設計一個 `readerAsyncResult` builder**，處理依賴注入 + 非同步 + 錯誤的三種效果疊加
+
+4. **將本課的 `checkout` 函數改寫**，加入庫存檢查和並行處理
+
+5. **實作一個 `timed` 函數**，包裝任何 AsyncResult 操作，記錄執行時間
+
+---
+
+*下一課：第 5 課 - 計算表達式的設計模式與最佳實踐*
