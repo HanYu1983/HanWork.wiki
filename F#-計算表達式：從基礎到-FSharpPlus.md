@@ -2793,3 +2793,921 @@ test() |> Async.RunSynchronously
 ---
 
 *下一課：第 5 課 - 計算表達式的設計模式與最佳實踐*
+
+# 第 5 課：計算表達式的設計模式與最佳實踐
+
+## 5.1 本課目標與回顧
+
+在前四課中，我們學會了：
+- **第 1 課**：計算表達式的基礎和內建表達式
+- **第 2 課**：自定義 `option` 和 `result` builder
+- **第 3 課**：進階模式（Reader、State、Validation）
+- **第 4 課**：組合多種效果（AsyncResult）
+
+本課將聚焦於**實務中的設計模式與最佳實踐**，幫助你：
+1. 識別何時該使用計算表達式
+2. 避免常見的陷阱和反模式
+3. 設計高效且易於維護的計算表達式
+4. 正確地測試計算表達式
+5. 掌握資源管理和效能優化
+
+---
+
+## 5.2 常見模式重構：從命令式到計算表達式
+
+### 模式 1：Null 檢查 → Option
+
+**壞味道**：
+```fsharp
+// 命令式風格
+let getCustomerName customerId =
+    let customer = db.FindCustomer(customerId)
+    if customer <> null then
+        let address = customer.Address
+        if address <> null then
+            let city = address.City
+            if city <> null then
+                Some city
+            else None
+        else None
+    else None
+```
+
+**重構後**：
+```fsharp
+// 使用 option builder
+let getCustomerName customerId = option {
+    let! customer = db.FindCustomer(customerId)  // 假設回傳 Option
+    let! address = customer.Address
+    let! city = address.City
+    return city
+}
+```
+
+### 模式 2：多重條件驗證 → Validation
+
+**壞味道**：
+```fsharp
+let validateUser name email age =
+    let errors = ResizeArray()
+    if String.IsNullOrWhiteSpace name then
+        errors.Add "Name is required"
+    if not (email.Contains "@") then
+        errors.Add "Invalid email"
+    if age < 18 then
+        errors.Add "Must be 18 or older"
+    
+    if errors.Count > 0 then Error errors
+    else Ok { Name = name; Email = email; Age = age }
+```
+
+**重構後**：
+```fsharp
+let validateUser name email age = validation {
+    let! validName = 
+        if String.IsNullOrWhiteSpace name then 
+            Validation.fail "Name is required"
+        else 
+            Validation.return' name
+    
+    and! validEmail = 
+        if email.Contains "@" then 
+            Validation.return' email
+        else 
+            Validation.fail "Invalid email"
+    
+    and! validAge = 
+        if age >= 18 then 
+            Validation.return' age
+        else 
+            Validation.fail "Must be 18 or older"
+    
+    return { Name = validName; Email = validEmail; Age = validAge }
+}
+```
+
+### 模式 3：資源管理 → Use 關鍵字
+
+**壞味道**：
+```fsharp
+let readFile path =
+    let reader = new StreamReader(path)
+    try
+        let content = reader.ReadToEnd()
+        Some content
+    finally
+        reader.Dispose()
+```
+
+**重構後**：
+```fsharp
+let readFile path = asyncResult {
+    use! reader = AsyncResult.trySync (fun () -> new StreamReader(path))
+    let! content = reader.ReadToEndAsync() |> Async.AwaitTask |> AsyncResult.liftAsync
+    return content
+}
+```
+
+---
+
+## 5.3 效能考量與優化
+
+### 原則 1：避免不必要的包裝和解包
+
+**反模式**：
+```fsharp
+// 過度包裝
+let processNumbers numbers = asyncResult {
+    let! wrapped = numbers 
+        |> List.map (fun n -> asyncResult { return n * 2 })
+        |> AsyncResult.sequence
+    
+    return wrapped |> List.sum
+}
+```
+
+**優化**：
+```fsharp
+// 直接在 async 層面處理
+let processNumbers numbers = async {
+    let! results = 
+        numbers
+        |> List.map (fun n -> async { return n * 2 })
+        |> Async.Parallel
+    
+    return results |> Array.sum
+}
+```
+
+### 原則 2：使用 Delay 控制求值時機
+
+```fsharp
+type OptimizedBuilder() =
+    member _.Bind(m, f) = 
+        // 確保 m 是已經求值的
+        match m with
+        | Ok x -> f x
+        | Error e -> Error e
+    
+    member _.Return(x) = Ok x
+    
+    // Delay 防止不必要的立即求值
+    member _.Delay(f) = fun () -> f()
+    
+    // Run 執行延遲的計算
+    member _.Run(f) = f()
+
+let optimized = OptimizedBuilder()
+```
+
+### 原則 3：避免在熱路徑中使用高開銷的抽象
+
+```fsharp
+// 不推薦：在迴圈中使用計算表達式
+let sumLargeList numbers = asyncResult {
+    let mutable total = 0
+    for n in numbers do
+        let! x = someAsyncOperation n  // 每次迭代都有開銷
+        total <- total + x
+    return total
+}
+
+// 推薦：盡量在外部處理
+let sumLargeList numbers = async {
+    let! results = 
+        numbers
+        |> List.map someAsyncOperation
+        |> Async.Parallel
+    
+    return results |> Array.sum
+}
+```
+
+### 原則 4：測量效能開銷
+
+```fsharp
+// 效能測量輔助函數
+let measureTime operation = asyncResult {
+    let sw = System.Diagnostics.Stopwatch()
+    sw.Start()
+    let! result = operation
+    sw.Stop()
+    printfn "Operation took %d ms" sw.ElapsedMilliseconds
+    return result
+}
+
+// 使用
+let optimizedOperation = asyncResult {
+    do! measureTime (asyncResult { 
+        // 需要測量的操作
+    })
+}
+```
+
+---
+
+## 5.4 資源管理與清理
+
+### 模式 1：使用 Use 關鍵字
+
+```fsharp
+type AsyncResultBuilder with
+    member _.Use(disposable: #System.IDisposable, f) =
+        async {
+            try
+                return! f disposable
+            finally
+                match disposable with
+                | null -> ()
+                | d -> d.Dispose()
+        }
+
+// 使用範例
+let processDatabaseConnection = asyncResult {
+    use! conn = asyncResult {
+        let conn = new SqlConnection("connection string")
+        do! conn.OpenAsync() |> Async.AwaitTask |> AsyncResult.liftAsync
+        return conn
+    }
+    
+    let! result = conn.ExecuteQueryAsync("SELECT * FROM Users") 
+                  |> Async.AwaitTask 
+                  |> AsyncResult.liftAsync
+    
+    return result
+}
+```
+
+### 模式 2：TryFinally 確保清理
+
+```fsharp
+let withFile path operation = asyncResult {
+    let file = new StreamReader(path)
+    try
+        return! operation file
+    finally
+        file.Dispose()
+}
+
+// 使用
+let readConfig = asyncResult {
+    return! withFile "config.json" (fun file -> asyncResult {
+        let! content = file.ReadToEndAsync() |> Async.AwaitTask |> AsyncResult.liftAsync
+        return parseJson content
+    })
+}
+```
+
+### 模式 3：使用 Result 傳遞資源所有權
+
+```fsharp
+type Resource = {
+    Id: int
+    Data: byte array
+    mutable IsDisposed: bool
+} with
+    interface System.IDisposable with
+        member this.Dispose() =
+            if not this.IsDisposed then
+                printfn "Disposing resource %d" this.Id
+                this.IsDisposed <- true
+
+let useResource resourceId = asyncResult {
+    // 建立資源
+    let resource = { Id = resourceId; Data = [|1uy;2uy|]; IsDisposed = false }
+    
+    // 使用資源
+    try
+        let! result = processResource resource
+        return Ok (result, resource)  // 回傳資源的所有權
+    with ex ->
+        // 發生錯誤時立即清理
+        (resource :> System.IDisposable).Dispose()
+        return Error ex.Message
+}
+```
+
+---
+
+## 5.5 單元測試計算表達式
+
+### 策略 1：測試純函數部分
+
+```fsharp
+// 將業務邏輯提取為純函數
+module OrderLogic =
+    let calculateDiscount subtotal couponCode =
+        match couponCode with
+        | Some "SAVE10" -> subtotal * 0.1
+        | Some "SAVE20" -> subtotal * 0.2
+        | _ -> 0.0
+    
+    let validateQuantity quantity =
+        if quantity <= 0 then Error "Quantity must be positive"
+        else Ok quantity
+
+// 測試純函數
+[<Tests>]
+let tests =
+    testList "OrderLogic tests" [
+        testCase "Calculate 10% discount" <| fun () ->
+            let discount = OrderLogic.calculateDiscount 100.0 (Some "SAVE10")
+            Expect.equal discount 10.0 "Should be 10% discount"
+        
+        testCase "Invalid quantity" <| fun () ->
+            let result = OrderLogic.validateQuantity -1
+            Expect.isError result "Should be error"
+    ]
+```
+
+### 策略 2：使用 Mock 測試效果組合
+
+```fsharp
+// 定義介面以便 Mock
+type IDatabase =
+    abstract GetUser: int -> Async<Result<User, string>>
+    abstract UpdateUser: User -> Async<Result<unit, string>>
+
+// 實際實作
+let processUser (db: IDatabase) userId = asyncResult {
+    let! user = db.GetUser userId
+    let updatedUser = { user with LastLogin = DateTime.UtcNow }
+    do! db.UpdateUser updatedUser
+    return updatedUser
+}
+
+// 測試時使用 Mock
+[<Tests>]
+let asyncResultTests =
+    testList "AsyncResult tests" [
+        testCase "Process user successfully" <| fun () ->
+            let mockDb = {
+                new IDatabase with
+                    member _.GetUser _ = async { return Ok { Id = 1; Name = "Test"; LastLogin = DateTime.MinValue } }
+                    member _.UpdateUser user = async { 
+                        Expect.isTrue (user.LastLogin > DateTime.MinValue) "LastLogin should be updated"
+                        return Ok ()
+                    }
+            }
+            
+            let result = processUser mockDb 1 |> Async.RunSynchronously
+            Expect.isOk result "Should succeed"
+    ]
+```
+
+### 策略 3：測試錯誤路徑
+
+```fsharp
+[<Tests>]
+let errorHandlingTests =
+    testList "Error handling tests" [
+        testCase "Handle database error" <| fun () ->
+            let mockDb = {
+                new IDatabase with
+                    member _.GetUser _ = async { return Error "Database connection failed" }
+                    member _.UpdateUser _ = async { return Ok () }
+            }
+            
+            let result = processUser mockDb 1 |> Async.RunSynchronously
+            match result with
+            | Error msg -> Expect.equal msg "Database connection failed" "Should propagate error"
+            | Ok _ -> failwith "Expected error"
+        
+        testCase "Handle update error" <| fun () ->
+            let mockDb = {
+                new IDatabase with
+                    member _.GetUser _ = async { return Ok { Id = 1; Name = "Test"; LastLogin = DateTime.MinValue } }
+                    member _.UpdateUser _ = async { return Error "Update failed" }
+            }
+            
+            let result = processUser mockDb 1 |> Async.RunSynchronously
+            Expect.isError result "Should fail on update"
+    ]
+```
+
+### 策略 4：使用基於屬性的測試
+
+```fsharp
+open FsCheck
+
+// 定義屬性：任何有效的折扣碼都應該產生非負折扣
+let discountNonNegative property =
+    Prop.forAll (Arb.from<string option>) (fun couponCode ->
+        let discount = OrderLogic.calculateDiscount 100.0 couponCode
+        discount >= 0.0
+    )
+
+// 執行屬性測試
+[<Tests>]
+let propertyTests =
+    testList "Property tests" [
+        testProperty "Discount should never be negative" discountNonNegative
+    ]
+```
+
+---
+
+## 5.6 設計決策：何時自定義 Builder
+
+### 決策矩陣
+
+| 場景 | 推薦方案 | 原因 |
+|------|----------|------|
+| 只需單一效果（Async、Option 等） | 內建或簡單自定義 | 足夠使用，無需複雜抽象 |
+| 兩種效果組合（Async+Result） | 自定義組合 Builder | 常見組合，值得封裝 |
+| 三種以上效果組合 | 考慮 FSharpPlus Transformer | 手動組合成本太高 |
+| 需要通用抽象（如 Monad） | FSharpPlus | 避免重複實作 |
+| 團隊規模小、新手多 | 簡單組合 Builder | 降低學習成本 |
+| 大型專案、多人協作 | FSharpPlus + 標準模式 | 統一風格，提高可維護性 |
+
+### 自定義 Builder 檢查清單
+
+在自定義 Builder 之前，問自己：
+
+- [ ] 這個效果組合在專案中會重複使用嗎？
+- [ ] 團隊成員能理解這個抽象的開銷嗎？
+- [ ] 是否有現成的解決方案（如 FSharpPlus）？
+- [ ] 效能開銷是否可接受？
+- [ ] 測試是否容易撰寫？
+
+### 範例：何時不該自定義 Builder
+
+```fsharp
+// 反模式：為一次性操作自定義 Builder
+let processOneTimeData data = asyncResult {
+    // 只使用一次的組合
+    let! processed = transformData data
+    let! saved = saveToDb processed
+    return saved
+}
+
+// 更好的做法：直接使用 async 和 Result 組合
+let processOneTimeData data = async {
+    match transformData data with
+    | Error e -> return Error e
+    | Ok processed ->
+        let! saved = saveToDb processed
+        return saved
+}
+```
+
+---
+
+## 5.7 實務案例：從混亂到清晰
+
+### 案例：電子商務結帳流程重構
+
+**原始程式碼（混亂版）**：
+
+```fsharp
+let checkout userId cartId couponCode =
+    async {
+        let! cart = db.GetCart cartId
+        match cart with
+        | None -> return Error "Cart not found"
+        | Some c ->
+            if c.UserId <> userId then
+                return Error "Unauthorized"
+            else
+                let! products = 
+                    c.Items
+                    |> List.map (fun item -> db.GetProduct item.ProductId)
+                    |> Async.Parallel
+                
+                let outOfStock = 
+                    products 
+                    |> Array.zip c.Items
+                    |> Array.filter (fun (item, product) -> 
+                        match product with
+                        | None -> true
+                        | Some p -> p.Stock < item.Quantity)
+                
+                if outOfStock.Length > 0 then
+                    return Error "Out of stock"
+                else
+                    let subtotal = 
+                        products 
+                        |> Array.zip c.Items
+                        |> Array.sumBy (fun (item, product) -> 
+                            product.Value.Price * float item.Quantity)
+                    
+                    let discount = 
+                        match couponCode with
+                        | Some "SAVE10" -> subtotal * 0.1
+                        | _ -> 0.0
+                    
+                    let total = subtotal - discount
+                    
+                    let! payment = payment.Process(userId, total)
+                    match payment with
+                    | Error e -> return Error e
+                    | Ok _ ->
+                        let! inventory = 
+                            c.Items
+                            |> List.map (fun item -> 
+                                db.UpdateStock(item.ProductId, -item.Quantity))
+                            |> Async.Parallel
+                        
+                        let order = { Id = Guid.NewGuid(); CartId = cartId; Total = total }
+                        let! saved = db.SaveOrder order
+                        return Ok order
+    }
+```
+
+**重構後（清晰版）**：
+
+```fsharp
+module CheckoutLogic =
+    // 1. 將驗證邏輯提取為純函數
+    let validateCartOwnership cart userId =
+        if cart.UserId <> userId then Error "Unauthorized"
+        else Ok cart
+    
+    let checkStock items products =
+        let stockIssues = 
+            List.zip items products
+            |> List.choose (fun (item, product) ->
+                match product with
+                | None -> Some (item.ProductId, "Product not found")
+                | Some p when p.Stock < item.Quantity -> Some (item.ProductId, "Insufficient stock")
+                | _ -> None)
+        
+        if List.isEmpty stockIssues then Ok ()
+        else Error (sprintf "Stock issues: %A" stockIssues)
+    
+    let calculateTotal items products couponCode =
+        let subtotal = 
+            List.zip items products
+            |> List.sumBy (fun (item, product) -> 
+                product.Price * float item.Quantity)
+        
+        let discount = 
+            match couponCode with
+            | Some "SAVE10" -> subtotal * 0.1
+            | Some "SAVE20" -> subtotal * 0.2
+            | _ -> 0.0
+        
+        (subtotal - discount, discount)
+    
+    // 2. 使用計算表達式組合
+    let checkout userId cartId couponCode = asyncResult {
+        // 獲取購物車
+        let! cart = db.GetCart cartId |> AsyncResult.liftAsync
+        let! _ = validateCartOwnership cart userId |> AsyncResult.returnM
+        
+        // 獲取所有產品（並行）
+        let! products = 
+            cart.Items
+            |> List.map (fun item -> 
+                db.GetProduct item.ProductId |> AsyncResult.liftAsync)
+            |> AsyncResult.parallel
+        
+        // 檢查庫存
+        do! checkStock cart.Items products |> AsyncResult.returnM
+        
+        // 計算總價
+        let total, discount = calculateTotal cart.Items products couponCode
+        
+        // 處理付款
+        do! payment.Process(userId, total) |> AsyncResult.liftAsync
+        
+        // 更新庫存
+        do! cart.Items
+            |> List.map (fun item -> 
+                db.UpdateStock(item.ProductId, -item.Quantity) 
+                |> AsyncResult.liftAsync)
+            |> AsyncResult.sequence
+            |> AsyncResult.map ignore
+        
+        // 建立訂單
+        let order = { Id = Guid.NewGuid(); CartId = cartId; Total = total }
+        let! saved = db.SaveOrder order |> AsyncResult.liftAsync
+        
+        return saved
+    }
+```
+
+**改進點**：
+1. **關注點分離**：驗證邏輯、計算邏輯、效果執行分離
+2. **可測試性**：每個純函數可以單獨測試
+3. **可讀性**：計算表達式清楚展現了流程
+4. **錯誤處理**：統一使用 asyncResult 處理錯誤
+5. **並行優化**：使用 parallel 同時獲取多個產品
+
+---
+
+## 5.8 最佳實踐總結
+
+### DO（應該做）
+
+✅ **使用計算表達式簡化巢狀控制流**
+```fsharp
+// 好
+let result = option {
+    let! x = getX()
+    let! y = getY()
+    return x + y
+}
+```
+
+✅ **將複雜邏輯提取為純函數**
+```fsharp
+// 好
+let validateInput input = 
+    if input > 0 then Ok input else Error "Invalid"
+
+let process = asyncResult {
+    let! valid = validateInput input |> AsyncResult.returnM
+    // ...
+}
+```
+
+✅ **使用適當的 Builder 名稱**
+```fsharp
+// 好：名稱清楚表達效果
+let asyncResult = AsyncResultBuilder()
+let readerAsync = ReaderAsyncBuilder()
+```
+
+✅ **為常見操作提供輔助函數**
+```fsharp
+// 好
+module AsyncResult =
+    let liftAsync asyncOp = async { 
+        let! x = asyncOp 
+        return Ok x 
+    }
+```
+
+### DON'T（不應該做）
+
+❌ **濫用計算表達式**
+```fsharp
+// 不好：簡單的運算不需要計算表達式
+let add x y = option {
+    return x + y  // 太誇張了
+}
+
+// 好：直接運算
+let add x y = x + y
+```
+
+❌ **在計算表達式中執行副作用**
+```fsharp
+// 不好：副作用隱藏在計算表達式中
+let process = asyncResult {
+    let! data = fetchData()
+    Console.WriteLine("Data fetched")  // 副作用！
+    return data
+}
+
+// 好：明確的日誌效果
+let process = asyncResult {
+    let! data = fetchData()
+    do! log "Data fetched"  // 使用日誌 builder
+    return data
+}
+```
+
+❌ **過深的嵌套**
+```fsharp
+// 不好：過度使用 let!
+let complex = asyncResult {
+    let! a = getA()
+    let! b = getB(a)
+    let! c = getC(b)
+    let! d = getD(c)
+    let! e = getE(d)
+    // ... 10 層之後難以理解
+    return e
+}
+
+// 好：將相關操作分組
+let complex = asyncResult {
+    let! a = getA()
+    let! b = getB(a)
+    let! (c, d) = asyncResult {
+        let! c = getC(b)
+        let! d = getD(c)
+        return (c, d)
+    }
+    let! e = getE(d)
+    return e
+}
+```
+
+❌ **忽略效能影響**
+```fsharp
+// 不好：在迴圈中重複包裝
+for i in 1..10000 do
+    let! result = asyncResult { return i * 2 }  // 每次迭代都有開銷
+    // ...
+
+// 好：批量處理
+let! results = 
+    [1..10000]
+    |> List.map (fun i -> async { return i * 2 })
+    |> Async.Parallel
+    |> AsyncResult.liftAsync
+```
+
+---
+
+## 5.9 實作練習：完整的購物車系統重構
+
+### 目標
+
+重構一個現有的購物車系統，應用本課學到的設計模式。
+
+### 原始程式碼（需要重構）
+
+```fsharp
+// 現有程式碼：充滿嵌套和重複邏輯
+let placeOrder userId items shippingAddress = 
+    async {
+        // 驗證使用者
+        let! user = db.GetUser(userId)
+        match user with
+        | None -> return Error "User not found"
+        | Some u ->
+            if not u.IsActive then 
+                return Error "User inactive"
+            else
+                // 驗證產品和庫存
+                let mutable errors = []
+                let mutable validItems = []
+                for (productId, quantity) in items do
+                    let! product = db.GetProduct(productId)
+                    match product with
+                    | None -> 
+                        errors <- (sprintf "Product %s not found" productId) :: errors
+                    | Some p ->
+                        if p.Stock < quantity then
+                            errors <- (sprintf "Insufficient stock for %s" productId) :: errors
+                        else
+                            validItems <- (p, quantity) :: validItems
+                
+                if errors.Length > 0 then
+                    return Error (String.concat "; " errors)
+                else
+                    // 計算總價
+                    let subtotal = validItems |> List.sumBy (fun (p, q) -> p.Price * float q)
+                    let shipping = 
+                        match shippingAddress.Country with
+                        | "TW" -> 100.0
+                        | "US" -> 500.0
+                        | _ -> 0.0
+                    
+                    if shipping = 0.0 then
+                        return Error "Shipping not available"
+                    else
+                        let total = subtotal + shipping
+                        
+                        // 處理付款
+                        let! payment = paymentService.Process(userId, total)
+                        match payment with
+                        | Error e -> return Error e
+                        | Ok _ ->
+                            // 更新庫存
+                            for (product, quantity) in validItems do
+                                do! db.UpdateStock(product.Id, product.Stock - quantity)
+                            
+                            // 建立訂單
+                            let order = {
+                                Id = Guid.NewGuid()
+                                UserId = userId
+                                Items = validItems |> List.map (fun (p,q) -> p.Id, q)
+                                Total = total
+                                Status = "Placed"
+                            }
+                            
+                            let! saved = db.SaveOrder(order)
+                            return Ok saved
+    }
+```
+
+### 重構任務
+
+請使用本課學到的模式重構這個函數：
+
+1. **提取純函數**：驗證、計算等邏輯
+2. **使用組合 Builder**：asyncResult 或自定義 builder
+3. **並行處理**：產品驗證應該並行執行
+4. **錯誤收集**：使用 Validation 模式收集所有錯誤
+5. **資源管理**：確保資源正確清理
+
+### 提示
+
+```fsharp
+// 1. 定義錯誤型別
+type OrderError =
+    | UserNotFound
+    | UserInactive
+    | ProductNotFound of string
+    | InsufficientStock of string * int
+    | ShippingNotAvailable of string
+    | PaymentFailed of string
+
+// 2. 提取驗證邏輯
+module Validators =
+    let validateUser user = 
+        match user with
+        | None -> Error UserNotFound
+        | Some u when not u.IsActive -> Error UserInactive
+        | Some u -> Ok u
+    
+    let validateProduct (productId, quantity) = 
+        // 回傳 Validation<Product * int, OrderError>
+    
+    let validateShipping country = 
+        // 回傳 Result<float, OrderError>
+
+// 3. 使用 asyncResult 組合
+let placeOrder userId items shippingAddress = asyncResult {
+    let! user = db.GetUser(userId) |> AsyncResult.liftAsync
+    let! validUser = Validators.validateUser user |> AsyncResult.returnM
+    
+    // 並行驗證所有產品
+    let! validItems = 
+        items
+        |> List.map Validators.validateProduct
+        |> Validation.sequence  // 收集所有錯誤或成功
+        |> AsyncResult.returnM
+    
+    let subtotal = calculateSubtotal validItems
+    
+    let! shipping = Validators.validateShipping shippingAddress.Country 
+                    |> AsyncResult.returnM
+    
+    let total = subtotal + shipping
+    
+    do! paymentService.Process(userId, total) |> AsyncResult.liftAsync
+    
+    // 批次更新庫存
+    do! validItems
+        |> List.map (fun (p, q) -> db.UpdateStock(p.Id, p.Stock - q))
+        |> AsyncResult.sequence
+        |> AsyncResult.map ignore
+    
+    let order = createOrder userId validItems total
+    let! saved = db.SaveOrder(order) |> AsyncResult.liftAsync
+    
+    return saved
+}
+```
+
+---
+
+## 本課總結
+
+### 核心要點
+
+1. **模式識別**：學會將命令式程式碼重構為計算表達式
+2. **效能考量**：理解計算表達式的開銷，避免在熱路徑濫用
+3. **資源管理**：正確使用 `use`、`try/finally` 管理資源
+4. **測試策略**：分離純函數和效果，使用 Mock 測試組合邏輯
+5. **設計決策**：知道何時該自定義 builder，何時該使用現成方案
+
+### 最佳實踐清單
+
+- [ ] 將業務邏輯提取為純函數
+- [ ] 使用適當的 builder 名稱
+- [ ] 提供輔助函數提升易用性
+- [ ] 避免過度抽象和嵌套
+- [ ] 注意效能開銷
+- [ ] 正確處理資源清理
+- [ ] 撰寫可測試的程式碼
+- [ ] 考慮團隊的學習曲線
+
+### 下一課預告
+
+第 6 課我們將進入**FSharpPlus 入門**：
+- FSharpPlus 的核心概念（類型類、Functor、Applicative、Monad）
+- 從自定義 builder 到通用的 `monad { }`
+- 理解 FSharpPlus 解決的核心問題
+- 實戰：用 FSharpPlus 重構本課的購物車系統
+
+---
+
+## 練習題解答提示
+
+1. **提取純函數練習**：
+   - 將 `validateUser`、`validateProduct`、`calculateTotal` 等函數提取出來
+   - 確保它們沒有副作用
+
+2. **並行處理練習**：
+   - 使用 `Async.Parallel` 或 `AsyncResult.parallel` 並行驗證產品
+
+3. **錯誤收集練習**：
+   - 使用 `Validation` 模式收集所有驗證錯誤
+
+4. **資源管理練習**：
+   - 確保資料庫連線在 `use` 區塊中正確關閉
+
+5. **測試撰寫練習**：
+   - 為每個純函數撰寫單元測試
+   - 使用 Mock 測試 asyncResult 組合邏輯
+
+---
+
+*下一課：第 6 課 - FSharpPlus 入門*
