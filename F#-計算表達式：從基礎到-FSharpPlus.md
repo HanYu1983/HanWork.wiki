@@ -3711,3 +3711,739 @@ let placeOrder userId items shippingAddress = asyncResult {
 ---
 
 *下一課：第 6 課 - FSharpPlus 入門*
+
+# 第 6 課：FSharpPlus 入門
+
+## 6.1 我們為什麼需要 FSharpPlus？
+
+在前五課中，我們學會了：
+- 自定義各種計算表達式（`option`、`result`、`asyncResult`、`reader`、`state` 等）
+- 處理多種效果的組合
+- 設計模式和最佳實踐
+
+但你可能已經注意到一個問題：**我們一直在重複造輪子**。
+
+### 重複的樣板程式碼
+
+```fsharp
+// 每個專案都要寫一次
+type AsyncResultBuilder() =
+    member _.Bind(m, f) = async {
+        let! result = m
+        match result with
+        | Ok x -> return! f x
+        | Error e -> return Error e
+    }
+    member _.Return(x) = async { return Ok x }
+    // ... 還有很多方法
+
+let asyncResult = AsyncResultBuilder()
+```
+
+如果我們還需要：
+- `AsyncOption`
+- `ReaderAsyncResult`
+- `StateResult`
+- `ReaderStateAsyncResult`（！）
+
+手寫這些組合會變得非常痛苦。這就是 **FSharpPlus** 要解決的問題。
+
+### FSharpPlus 的承諾
+
+FSharpPlus 提供：
+1. **通用的抽象**：Functor、Applicative、Monad、Monoid 等類型類
+2. **統一的計算表達式**：`monad { }` 可以適用於任何 Monad
+3. **Monad Transformer**：優雅地組合多種效果
+4. **標準函數庫**：`traverse`、`sequence`、`mapM` 等，適用於任何可遍歷的結構
+
+---
+
+## 6.2 FSharpPlus 安裝與基本使用
+
+### 安裝
+
+```xml
+<!-- Paket.dependencies -->
+nuget FSharpPlus
+```
+
+```bash
+# 或使用 dotnet CLI
+dotnet add package FSharpPlus
+```
+
+### 基本導入
+
+```fsharp
+// 完整導入
+open FSharpPlus
+
+// 或只導入需要的模組
+open FSharpPlus
+open FSharpPlus.Data  // Monad Transformer
+open FSharpPlus.Operators  // 運算子重載
+```
+
+### 第一個範例：通用的 map
+
+```fsharp
+open FSharpPlus
+
+// map 可以作用於任何 Functor
+let doubleList = [1;2;3] |> map ((*) 2)  // [2;4;6]
+let doubleOption = Some 5 |> map ((*) 2)  // Some 10
+let doubleAsync = async { return 5 } |> map ((*) 2)  // Async<int>
+```
+
+**關鍵洞察**：在沒有 FSharpPlus 的情況下，我們需要為每個型別寫不同的 map：
+- `List.map` for lists
+- `Option.map` for options
+- `Async.map` for async
+
+FSharpPlus 的 `map` 函數是**多態的**，適用於任何實現了 `Functor` 的型別。
+
+---
+
+## 6.3 核心概念：類型類（Typeclass）
+
+### 什麼是類型類？
+
+類型類是一種**臨床多態**（ad-hoc polymorphism）的形式。它定義了一組行為，任何型別都可以實現這些行為。
+
+```fsharp
+// 在 FSharpPlus 中，類型類是以靜態解析的型別參數（SRTP）實現的
+// 你不會直接看到 trait 或 interface，而是通過函數簽名體現
+
+// Functor 類型類：定義了 map 操作
+// 任何型別 F<'T>，如果有一個 map 函數，就是 Functor
+
+// Applicative 類型類：定義了 pure 和 apply
+// 任何型別 F<'T>，如果有 pure 和 apply，就是 Applicative
+
+// Monad 類型類：定義了 bind 和 return
+// 任何型別 F<'T>，如果有 bind 和 return，就是 Monad
+```
+
+### Functor：最簡單的抽象
+
+```fsharp
+open FSharpPlus
+
+// map 簽名：('a -> 'b) -> 'f<'a> -> 'f<'b>
+// 這適用於任何 Functor
+
+// 範例：對 Option 使用 map
+let opt = Some 5
+let result1 = map ((+) 1) opt  // Some 6
+
+// 範例：對 List 使用 map
+let list = [1;2;3]
+let result2 = map ((+) 1) list  // [2;3;4]
+
+// 範例：對 Result 使用 map
+let res = Ok 5
+let result3 = map ((+) 1) res  // Ok 6
+
+// 甚至可以用中綴運算符 <!>（是 map 的別名）
+let result4 = ((+) 1) <!> opt  // Some 6
+```
+
+### Applicative：函數也是容器
+
+```fsharp
+open FSharpPlus
+
+// Applicative 讓你可以將函數放在容器中，然後應用到容器中的值
+
+// pure：將值放入容器
+let pureValue = pure 5  // 根據上下文推斷型別
+
+// apply (<*>)：將容器中的函數應用到容器中的值
+let add = (+) <!> Some 5  // Some (fun x -> 5 + x)
+let result = add <*> Some 3  // Some 8
+
+// 更常見的用法：多參數函數
+let add3 x y z = x + y + z
+let result2 = add3 <!> Some 1 <*> Some 2 <*> Some 3  // Some 6
+
+// 用於 List 的 Applicative
+let add3' = add3 <!> [1;2] <*> [10;20] <*> [100]  
+// 結果：[111; 121; 112; 122]  （所有組合）
+```
+
+### Monad：串接操作
+
+```fsharp
+open FSharpPlus
+
+// Monad 提供了 bind（>>=）和 return
+
+// 使用 >>= 運算符
+let divide x y = if y = 0 then None else Some (x / y)
+
+let result = Some 10 >>= (fun x -> divide x 2)  // Some 5
+let result2 = Some 10 >>= (fun x -> divide x 0)  // None
+
+// 使用 monad 計算表達式
+let result3 = monad {
+    let! x = Some 10
+    let! y = divide x 2
+    let! z = divide y 1
+    return z
+}  // Some 5
+```
+
+---
+
+## 6.4 從自定義 Builder 到通用的 `monad { }`
+
+### 回顧：我們的自定義 builder
+
+```fsharp
+// 我們在第 2 課寫的 option builder
+type OptionBuilder() =
+    member _.Bind(m, f) = Option.bind f m
+    member _.Return(x) = Some x
+    member _.Zero() = None
+
+let option = OptionBuilder()
+
+// 使用
+let result = option {
+    let! x = Some 5
+    let! y = Some 10
+    return x + y
+}
+```
+
+### FSharpPlus 的 monad builder
+
+```fsharp
+open FSharpPlus
+
+// monad builder 可以適用於任何 Monad
+let result1 = monad {
+    let! x = Some 5
+    let! y = Some 10
+    return x + y
+}  // Some 15
+
+let result2 = monad {
+    let! x = [1;2;3]
+    let! y = [10;20]
+    return x + y
+}  // [11;21;12;22;13;23]
+
+let result3 = monad {
+    let! x = async { return 5 }
+    let! y = async { return 10 }
+    return x + y
+}  // Async<int>
+```
+
+**關鍵點**：
+- 同一個 `monad { }` 語法適用於所有 Monad
+- 不需要為每個 Monad 寫一個 builder
+- 編譯器會根據上下文推斷使用哪個 Monad 實例
+
+### 原理：FSharpPlus 如何做到？
+
+FSharpPlus 使用**靜態解析的型別參數**（SRTP）來實現多態：
+
+```fsharp
+// 簡化的實現（概念）
+type Monad =
+    static member inline Bind (m, f, _impl: Default1) = 
+        (^M: (member Bind: (^T -> ^R) -> ^R) (m, f))
+    static member inline Bind (m: option<_>, f, _impl: Default2) = 
+        Option.bind f m
+    static member inline Bind (m: list<_>, f, _impl: Default2) = 
+        List.collect f m
+    // ... 更多實例
+
+let inline bind m f = 
+    ((^M or ^R) : (static member Bind: _*_*_ -> _) (m, f, ()))
+```
+
+當你寫 `monad { }` 時，編譯器會：
+1. 分析表達式中的型別
+2. 找到對應的 `Bind` 和 `Return` 實例
+3. 生成對應的程式碼
+
+---
+
+## 6.5 FSharpPlus 的核心模組
+
+### FSharpPlus 命名空間
+
+| 模組 | 用途 | 範例 |
+|------|------|------|
+| `FSharpPlus` | 核心類型類和函數 | `map`、`pure`、`apply`、`bind`、`monad { }` |
+| `FSharpPlus.Data` | Monad Transformer | `OptionT`、`EitherT`、`ReaderT`、`StateT` |
+| `FSharpPlus.Operators` | 中綴運算符 | `<!>`、`<*>`、`>>=`、`>=>` |
+| `FSharpPlus.Lens` | Lens（函數式引用） | `_1`、`_2`、`over`、`set`、`view` |
+| `FSharpPlus.Control` | 進階控制結構 | 用於自定義類型類實例 |
+
+### 常用函數
+
+```fsharp
+open FSharpPlus
+
+// map (<!>)：將函數應用於容器內的值
+let doubled = map ((*) 2) [1;2;3]  // [2;4;6]
+
+// apply (<*>)：將容器中的函數應用於容器中的值
+let add = (+) <!> Some 5  // Some (fun x -> 5 + x)
+let result = add <*> Some 3  // Some 8
+
+// bind (>>=)：串接 Monad 操作
+let safeDiv x y = if y = 0 then None else Some (x / y)
+let result2 = Some 10 >>= (fun x -> safeDiv x 2)  // Some 5
+
+// fold：折疊
+let sum = fold (+) 0 [1;2;3]  // 6
+
+// traverse：遍歷並收集結果
+let parseNumbers strings = 
+    traverse (fun s -> 
+        match System.Int32.TryParse s with
+        | true, n -> Some n
+        | _ -> None) strings
+// parseNumbers ["1";"2";"abc"] = None
+// parseNumbers ["1";"2";"3"] = Some [1;2;3]
+
+// sequence：交換內外層容器
+let sequenceExample = sequence [Some 1; Some 2; Some 3]  // Some [1;2;3]
+let sequenceExample2 = sequence [Some 1; None; Some 3]  // None
+```
+
+### 常用運算符
+
+| 運算符 | 名稱 | 作用 | 範例 |
+|--------|------|------|------|
+| `<!>` | map | 函數映射 | `(+) 1 <!> Some 5` |
+| `<*>` | apply | 應用函數 | `Some (+) <*> Some 5 <*> Some 3` |
+| `>>=` | bind | Monad 綁定 | `Some 5 >>= fun x -> Some (x+1)` |
+| `>=>` | Kleisli composition | 組合 Monad 函數 | `f >=> g` |
+| `<<` | compose | 函數組合 | `(f << g) x` |
+| `|>` | pipe | 管道運算 | `x |> f` |
+
+---
+
+## 6.6 實戰：用 FSharpPlus 重構第 4 課的訂單系統
+
+### 原始版本（自定義 asyncResult）
+
+```fsharp
+// 第 4 課的自定義 builder
+let placeOrder userId productId quantity = asyncResult {
+    let! user = validateUser userId |> AsyncResult.returnM
+    let! product = validateProduct productId |> AsyncResult.returnM
+    let! newStock = checkStock product quantity |> AsyncResult.returnM
+    
+    let total = product.Price * float quantity
+    let! paymentMsg = processPayment user total
+    do! updateInventory productId quantity
+    let order = createOrder userId productId quantity total
+    do! sendConfirmationEmail user order
+    
+    return (order, paymentMsg)
+}
+```
+
+### FSharpPlus 版本（使用 monad）
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 定義我們的組合型別
+type AsyncResult<'a> = Async<Result<'a, string>>
+
+// 為 AsyncResult 實現 Monad 實例（FSharpPlus 可能已提供）
+// 如果沒有，我們可以定義：
+module AsyncResult =
+    let map f m = async {
+        let! result = m
+        return Result.map f result
+    }
+    
+    let bind f m = async {
+        let! result = m
+        match result with
+        | Ok x -> return! f x
+        | Error e -> return Error e
+    }
+    
+    let return' x = async { return Ok x }
+    
+    let apply f m = async {
+        let! f' = f
+        let! m' = m
+        match f', m' with
+        | Ok f, Ok x -> return Ok (f x)
+        | Error e, _ -> return Error e
+        | _, Error e -> return Error e
+    }
+
+// 現在可以使用 monad
+let placeOrder userId productId quantity = monad {
+    let! user = validateUser userId |> AsyncResult.return'
+    let! product = validateProduct productId |> AsyncResult.return'
+    let! _ = checkStock product quantity |> AsyncResult.return'
+    
+    let total = product.Price * float quantity
+    let! paymentMsg = processPayment user total
+    do! updateInventory productId quantity
+    let order = createOrder userId productId quantity total
+    do! sendConfirmationEmail user order
+    
+    return (order, paymentMsg)
+}
+```
+
+### 改進：使用 Traverse
+
+```fsharp
+// 批量訂單處理
+let placeBulkOrder userId items = monad {
+    // 使用 traverse 同時驗證所有產品
+    let! products = 
+        items
+        |> List.map (fun (productId, quantity) -> monad {
+            let! product = validateProduct productId |> AsyncResult.return'
+            let! _ = checkStock product quantity |> AsyncResult.return'
+            return (product, quantity)
+        })
+        |> sequence  // 將 List<AsyncResult<_>> 轉為 AsyncResult<List<_>>
+    
+    let total = products |> List.sumBy (fun (p, q) -> p.Price * float q)
+    
+    let! paymentMsg = processPayment userId total
+    do! products |> List.map (fun (p, q) -> updateInventory p.Id q) |> sequence |> map ignore
+    let order = createBulkOrder userId products total
+    do! sendConfirmationEmail userId order
+    
+    return (order, paymentMsg)
+}
+```
+
+---
+
+## 6.7 理解 FSharpPlus 的錯誤訊息
+
+FSharpPlus 最大的挑戰之一是錯誤訊息。讓我們看看常見的錯誤和解決方法。
+
+### 錯誤 1：Ambiguous type variable
+
+```fsharp
+// 錯誤範例
+let ambiguous = monad {
+    let! x = Some 5
+    return x + 1
+}
+// 錯誤：Ambiguous type variable 'Monad' ...
+```
+
+**原因**：編譯器無法確定要使用哪個 Monad 實例（`option`、`list` 等）。
+
+**解決方法**：添加型別註解
+
+```fsharp
+// 解決方案 1：在變數上註解
+let ambiguous: option<int> = monad {
+    let! x = Some 5
+    return x + 1
+}
+
+// 解決方案 2：在整個表達式上註解
+let ambiguous = monad {
+    let! x = Some 5
+    return x + 1
+} : option<int>
+```
+
+### 錯誤 2：Missing method or overload
+
+```fsharp
+// 錯誤範例
+let customType = monad {
+    let! x = MyType(5)
+    return x + 1
+}
+// 錯誤：No overloads match for method 'Bind' ...
+```
+
+**原因**：`MyType` 沒有實現 `Bind` 方法。
+
+**解決方法**：為自定義型別實作 Monad 實例
+
+```fsharp
+type MyType<'a> = MyType of 'a
+
+module MyType =
+    let map f (MyType x) = MyType (f x)
+    let bind f (MyType x) = f x
+    let return' x = MyType x
+
+// 註冊到 FSharpPlus（進階）
+type MyType with
+    static member inline Map (x, f) = MyType.map f x
+    static member inline Return x = MyType.return' x
+    static member inline Bind (x, f) = MyType.bind f x
+```
+
+### 錯誤 3：Value restriction
+
+```fsharp
+// 錯誤範例
+let result = map ((+) 1) [1;2;3]
+// 可能出現值限制錯誤
+```
+
+**解決方法**：添加型別註解或使函數通用
+
+```fsharp
+// 解決方案 1：添加型別註解
+let result: int list = map ((+) 1) [1;2;3]
+
+// 解決方案 2：定義為函數
+let result() = map ((+) 1) [1;2;3]
+```
+
+---
+
+## 6.8 實作練習：重構 Validation 範例
+
+### 目標
+
+使用 FSharpPlus 重構第 3 課的 `Validation` 範例，利用 FSharpPlus 的 `Applicative` 和 `traverse`。
+
+### 原始程式碼
+
+```fsharp
+type Validation<'a, 'err> = 
+    | Success of 'a
+    | Failure of 'err list
+
+module Validation =
+    let map f = function
+        | Success x -> Success (f x)
+        | Failure e -> Failure e
+    
+    let apply fVal xVal =
+        match fVal, xVal with
+        | Success f, Success x -> Success (f x)
+        | Failure e1, Failure e2 -> Failure (e1 @ e2)
+        | Failure e, _ -> Failure e
+        | _, Failure e -> Failure e
+    
+    let return' x = Success x
+    let fail err = Failure [err]
+
+type ValidationBuilder() =
+    member _.Bind(m, f) = 
+        match m with
+        | Success x -> f x
+        | Failure e -> Failure e
+    
+    member _.Return(x) = Validation.return' x
+    member _.MergeSources(m1, m2) = Validation.apply (Validation.map (fun x y -> (x, y)) m1) m2
+
+let validation = ValidationBuilder()
+
+// 使用
+let validateUsername name =
+    if String.length name >= 3 then Validation.return' name
+    else Validation.fail "Username too short"
+
+let validateEmail email =
+    if email.Contains "@" then Validation.return' email
+    else Validation.fail "Invalid email"
+
+let validateUser name email = validation {
+    let! validName = validateUsername name
+    and! validEmail = validateEmail email
+    return { Name = validName; Email = validEmail }
+}
+```
+
+### FSharpPlus 重構版本
+
+```fsharp
+open FSharpPlus
+
+// 使用 FSharpPlus 的 Validation（如果可用）
+// 或定義我們自己的並註冊到 FSharpPlus
+
+// 定義 Validation 型別
+type Validation<'err, 'a> = 
+    | Success of 'a
+    | Failure of 'err list
+
+// 為 Validation 註冊 Functor、Applicative、Monad 實例
+module Validation =
+    let map f = function
+        | Success x -> Success (f x)
+        | Failure e -> Failure e
+    
+    let pure' x = Success x
+    
+    let apply fVal xVal =
+        match fVal, xVal with
+        | Success f, Success x -> Success (f x)
+        | Failure e1, Failure e2 -> Failure (e1 @ e2)
+        | Failure e, _ -> Failure e
+        | _, Failure e -> Failure e
+    
+    let bind f = function
+        | Success x -> f x
+        | Failure e -> Failure e
+
+// 註冊到 FSharpPlus（使用擴充方法）
+type Validation<'err, 'a> with
+    static member inline Map (x, f) = Validation.map f x
+    static member inline Return x = Validation.pure' x
+    static member inline Apply (f, x) = Validation.apply f x
+    static member inline Bind (x, f) = Validation.bind f x
+
+// 現在可以使用 FSharpPlus 的函數和計算表達式
+let validateUsername name =
+    if String.length name >= 3 then Success name
+    else Failure ["Username too short"]
+
+let validateEmail email =
+    if email.Contains "@" then Success email
+    else Failure ["Invalid email"]
+
+// 使用 Applicative 風格
+let validateUser name email = 
+    (fun n e -> { Name = n; Email = e })
+    <!> validateUsername name
+    <*> validateEmail email
+
+// 或使用 monad 計算表達式（但 Validation 通常是 Applicative，不是 Monad）
+// 對於錯誤累積，我們更喜歡 Applicative
+
+// 使用 traverse 驗證列表
+let validateUsers users =
+    traverse (fun (name, email) -> 
+        (fun n e -> { Name = n; Email = e })
+        <!> validateUsername name
+        <*> validateEmail email) users
+
+// 測試
+let result1 = validateUser "al" "test@test.com"  // Failure ["Username too short"]
+let result2 = validateUser "alice" "invalid"     // Failure ["Invalid email"]
+let result3 = validateUser "bob" "bob@test.com"  // Success { Name = "bob"; Email = "bob@test.com" }
+```
+
+---
+
+## 6.9 常見陷阱與解決方案
+
+### 陷阱 1：過度使用 monad
+
+```fsharp
+// 不推薦：簡單操作也用 monad
+let add x y = monad {
+    let! a = x
+    let! b = y
+    return a + b
+}
+
+// 推薦：直接使用運算符
+let add x y = lift2 (+) x y
+// 或
+let add x y = (+) <!> x <*> y
+```
+
+### 陷阱 2：忘記 type annotation
+
+```fsharp
+// 可能編譯失敗
+let ambiguous = map ((+) 1) [1;2;3]
+
+// 添加註解
+let clear: int list = map ((+) 1) [1;2;3]
+```
+
+### 陷阱 3：混淆 Functor 和 Monad
+
+```fsharp
+// 需要效果時使用 map（不能控制流程）
+let result = map (fun x -> x + 1) (Some 5)  // Some 6
+
+// 需要控制流程時使用 bind
+let safeDivide x y = 
+    if y = 0 then None else Some (x / y)
+
+let result2 = Some 10 >>= safeDivide 2  // Some 5
+```
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **為什麼需要 FSharpPlus**：避免重複造輪子，提供統一的抽象
+2. **類型類概念**：Functor、Applicative、Monad 等抽象
+3. **通用的 monad { }**：一個 builder 適用於所有 Monad
+4. **核心模組**：FSharpPlus、FSharpPlus.Data、FSharpPlus.Operators
+5. **實戰重構**：用 FSharpPlus 重構之前的範例
+6. **錯誤處理**：理解常見錯誤訊息和解決方法
+
+### FSharpPlus vs 自定義 Builder
+
+| 維度 | 自定義 Builder | FSharpPlus |
+|------|---------------|------------|
+| 學習曲線 | 低 | 中高 |
+| 程式碼量 | 每個效果組合都要寫 | 一次定義，到處使用 |
+| 類型安全 | 高 | 更高（類型類保證行為） |
+| 效能 | 可預測 | 稍有開銷（SRTP 解析） |
+| 錯誤訊息 | 清晰 | 可能複雜 |
+| 團隊接受度 | 高（容易理解） | 需學習類型類概念 |
+
+### 何時使用 FSharpPlus
+
+✅ **適合**：
+- 大型專案，多種效果組合
+- 團隊有函數式編程經驗
+- 需要高度可組合的程式碼
+- 願意投資學習類型類概念
+
+❌ **不適合**：
+- 小型專案或原型
+- 團隊成員對函數式不熟悉
+- 效能極度敏感的場景
+- 不需要通用抽象
+
+### 下一課預告
+
+第 7 課我們將深入 **Monad Transformer**：
+- 什麼是 Monad Transformer
+- 如何使用 `OptionT`、`EitherT`、`ReaderT`
+- Transformer 堆疊與效果組合
+- 實戰：用 Transformer 重構複雜的業務邏輯
+
+---
+
+## 練習題
+
+1. **將第 3 課的 State 範例改為使用 FSharpPlus**
+
+2. **實現一個 `ReaderAsyncResult` 組合，使用 FSharpPlus 的 Transformer**
+
+3. **使用 `traverse` 和 `sequence` 重構第 4 課的批量訂單處理**
+
+4. **為自定義型別實現 Functor 和 Applicative 實例**
+
+5. **解釋以下程式碼的型別和行為**：
+   ```fsharp
+   let result = ( (+) ) <!> [1;2] <*> [10;20] <*> [100]
+   ```
+
+---
+
+*下一課：第 7 課 - Monad Transformer 與效果堆疊*
