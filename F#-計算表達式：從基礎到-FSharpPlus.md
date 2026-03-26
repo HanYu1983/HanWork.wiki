@@ -4447,3 +4447,1148 @@ let result2 = Some 10 >>= safeDivide 2  // Some 5
 ---
 
 *下一課：第 7 課 - Monad Transformer 與效果堆疊*
+
+# 第 7 課：Monad Transformer 與效果堆疊
+
+## 7.1 回顧與問題重述
+
+在前六課中，我們學會了：
+- **第 1-5 課**：自定義各種計算表達式處理單一和組合效果
+- **第 6 課**：FSharpPlus 的基礎概念和類型類
+
+但我們仍然面臨一個問題：**當效果越來越多時，手動組合變得極其複雜**。
+
+### 問題：三種效果的疊加
+
+假設我們需要一個函數，它需要：
+1. 讀取設定（`Reader`）
+2. 可能失敗（`Result`）
+3. 非同步執行（`Async`）
+
+在沒有 Transformer 的情況下，我們需要手動處理 `Reader<Async<Result<'a, 'e>>>`：
+
+```fsharp
+// 沒有 Transformer 的手動組合
+let complexOperation config input = async {
+    // 從 Reader 環境中取值
+    let timeout = config.Timeout
+    
+    // 執行非同步操作
+    let! result = asyncOperation input timeout
+    
+    match result with
+    | Ok data -> 
+        // 繼續處理
+        let! processed = processData data
+        return Ok processed
+    | Error e -> 
+        return Error e
+}
+```
+
+如果我們需要組合多個這樣的函數，嵌套會變得更深。這就是 **Monad Transformer** 要解決的問題。
+
+---
+
+## 7.2 什麼是 Monad Transformer？
+
+### 核心概念
+
+Monad Transformer 是一種**組合 Monad 的方式**，它允許我們將多種效果疊加在一起，同時保持每個效果的獨立性。
+
+```fsharp
+// 基本 Monad
+type Option<'a> = Some of 'a | None
+type Result<'a, 'e> = Ok of 'a | Error of 'e
+type Async<'a> = ...
+
+// Monad Transformer：在現有 Monad 上"添加"新效果
+type OptionT<'M, 'a> = OptionT of 'M<option<'a>>
+type EitherT<'M, 'a, 'e> = EitherT of 'M<Result<'a, 'e>>
+type ReaderT<'M, 'env, 'a> = ReaderT of 'env -> 'M<'a>
+```
+
+### 為什麼需要 Transformer？
+
+假設我們想要 `Async<Option<'a>>`（非同步操作可能沒有結果）：
+
+```fsharp
+// 不使用 Transformer：需要手動處理嵌套
+let processData data = async {
+    let! opt1 = fetchData1 data
+    match opt1 with
+    | None -> return None
+    | Some x ->
+        let! opt2 = fetchData2 x
+        match opt2 with
+        | None -> return None
+        | Some y ->
+            return Some y
+}
+
+// 使用 OptionT：優雅地處理
+let processData data = monad {
+    let! x = OptionT (fetchData1 data)
+    let! y = OptionT (fetchData2 x)
+    return y
+} |> OptionT.run  // 回傳 Async<option<'a>>
+```
+
+---
+
+## 7.3 FSharpPlus.Data 中的 Transformer
+
+FSharpPlus 提供了多種常見的 Monad Transformer：
+
+| Transformer | 效果 | 底層型別 | 用途 |
+|-------------|------|----------|------|
+| `OptionT<'M, 'a>` | 可選值 | `'M<option<'a>>` | 在任意 Monad 中添加 `Option` |
+| `EitherT<'M, 'a, 'e>` | 錯誤處理 | `'M<Result<'a, 'e>>` | 在任意 Monad 中添加 `Result` |
+| `ReaderT<'M, 'env, 'a>` | 依賴注入 | `'env -> 'M<'a>` | 在任意 Monad 中添加 `Reader` |
+| `StateT<'M, 's, 'a>` | 狀態管理 | `'s -> 'M<'a * 's>` | 在任意 Monad 中添加 `State` |
+| `WriterT<'M, 'w, 'a>` | 日誌記錄 | `'M<'a * 'w>` | 在任意 Monad 中添加 `Writer` |
+| `ContT<'M, 'a>` | 延續 | `('a -> 'M<'r>) -> 'M<'r>` | 在任意 Monad 中添加 `Cont` |
+
+### 基本使用模式
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 1. 建立 Transformer
+let transformer = OptionT (Some 5)  // OptionT<option<int>>，但通常底層是其他 Monad
+
+// 2. 在 monad 中使用
+let result = monad {
+    let! x = OptionT (Some 5)
+    let! y = OptionT (Some 10)
+    return x + y
+}
+
+// 3. 執行 Transformer（unwarp）
+let final = OptionT.run result  // 回傳底層 Monad（這裡是 option<int>）
+```
+
+---
+
+## 7.4 OptionT：為任意 Monad 添加可選性
+
+### OptionT 的定義
+
+```fsharp
+// OptionT 包裝了一個底層 Monad，該 Monad 包含一個 option
+type OptionT<'M, 'a> = OptionT of 'M<option<'a>>
+
+module OptionT =
+    // 運行 OptionT，得到底層 Monad
+    let run (OptionT m) = m
+    
+    // 將底層 Monad 中的 option 提升為 OptionT
+    let lift m = OptionT (map Some m)
+    
+    // 從純值創建 OptionT
+    let return' x = OptionT (pure (Some x))
+    
+    // OptionT 的 bind 實現
+    let bind f m = OptionT (
+        run m >>= function
+        | Some x -> run (f x)
+        | None -> pure None
+    )
+```
+
+### 實戰範例：非同步資料查詢
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 模擬資料庫查詢（回傳 Async<option<'a>>）
+let findUser id = async {
+    do! Async.Sleep 100
+    if id = 1 then 
+        return Some {| Id = 1; Name = "Alice"; Age = 30 |}
+    else 
+        return None
+}
+
+let findOrders userId = async {
+    do! Async.Sleep 100
+    if userId = 1 then
+        return Some [ {| Id = 101; Amount = 100.0 |}; {| Id = 102; Amount = 200.0 |} ]
+    else
+        return None
+}
+
+let findPayments orderId = async {
+    do! Async.Sleep 100
+    if orderId = 101 then
+        return Some {| Id = 1; OrderId = 101; Amount = 100.0; Status = "Completed" |}
+    else
+        return None
+}
+
+// 使用 OptionT 組合
+let getUserOrderPayment userId orderId = monad {
+    // 將 Async<option<'a>> 提升到 OptionT
+    let! user = OptionT (findUser userId)
+    let! orders = OptionT (findOrders user.Id)
+    
+    // 在 orders 列表中查找特定訂單
+    let! order = 
+        orders 
+        |> List.tryFind (fun o -> o.Id = orderId)
+        |> OptionT.lift  // 將 option 提升到 OptionT
+    
+    let! payment = OptionT (findPayments order.Id)
+    
+    return {| User = user; Order = order; Payment = payment |}
+}
+
+// 執行
+let result = 
+    getUserOrderPayment 1 101
+    |> OptionT.run  // Async<option<_>>
+    |> Async.RunSynchronously
+
+match result with
+| Some data -> printfn "Found: %A" data
+| None -> printfn "Not found"
+```
+
+### OptionT 的優勢
+
+```fsharp
+// 沒有 OptionT：需要手動處理每個 None
+let withoutOptionT userId orderId = async {
+    let! userOpt = findUser userId
+    match userOpt with
+    | None -> return None
+    | Some user ->
+        let! ordersOpt = findOrders user.Id
+        match ordersOpt with
+        | None -> return None
+        | Some orders ->
+            let order = orders |> List.tryFind (fun o -> o.Id = orderId)
+            match order with
+            | None -> return None
+            | Some o ->
+                let! paymentOpt = findPayments o.Id
+                match paymentOpt with
+                | None -> return None
+                | Some payment ->
+                    return Some {| User = user; Order = o; Payment = payment |}
+}
+
+// 有 OptionT：直線程式碼
+let withOptionT userId orderId = monad {
+    let! user = OptionT (findUser userId)
+    let! orders = OptionT (findOrders user.Id)
+    let! order = OptionT.lift (orders |> List.tryFind (fun o -> o.Id = orderId))
+    let! payment = OptionT (findPayments order.Id)
+    return {| User = user; Order = order; Payment = payment |}
+}
+```
+
+---
+
+## 7.5 EitherT：為任意 Monad 添加錯誤處理
+
+### EitherT 的定義
+
+```fsharp
+// EitherT 包裝了底層 Monad，該 Monad 包含一個 Result
+type EitherT<'M, 'a, 'e> = EitherT of 'M<Result<'a, 'e>>
+
+module EitherT =
+    let run (EitherT m) = m
+    
+    // 將底層 Monad 中的 Result 提升為 EitherT
+    let lift m = EitherT (map Ok m)
+    
+    // 從純值創建 EitherT
+    let return' x = EitherT (pure (Ok x))
+    
+    // 創建錯誤
+    let left e = EitherT (pure (Error e))
+    
+    // EitherT 的 bind 實現
+    let bind f m = EitherT (
+        run m >>= function
+        | Ok x -> run (f x)
+        | Error e -> pure (Error e)
+    )
+```
+
+### 實戰範例：非同步 API 呼叫
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 定義錯誤型別
+type ApiError = 
+    | NotFound of string
+    | Unauthorized of string
+    | ServerError of string
+
+// 模擬 API 呼叫（回傳 Async<Result<'a, ApiError>>）
+let fetchUser id = async {
+    do! Async.Sleep 100
+    if id = 1 then
+        return Ok {| Id = 1; Name = "Alice"; Role = "Admin" |}
+    elif id = 2 then
+        return Ok {| Id = 2; Name = "Bob"; Role = "User" |}
+    else
+        return Error (NotFound "User not found")
+}
+
+let fetchPermissions user = async {
+    do! Async.Sleep 100
+    match user.Role with
+    | "Admin" -> return Ok ["read"; "write"; "delete"]
+    | "User" -> return Ok ["read"]
+    | _ -> return Error (Unauthorized "Invalid role")
+}
+
+let auditLog user action = async {
+    do! Async.Sleep 50
+    // 模擬日誌記錄，總是成功
+    return Ok ()
+}
+
+// 使用 EitherT 組合
+let authorizeUser userId action = monad {
+    let! user = EitherT (fetchUser userId)
+    
+    // 使用 map 轉換 Result 內的值
+    let! permissions = EitherT (fetchPermissions user)
+    
+    // 檢查權限
+    do! if List.contains action permissions then
+            EitherT.return' ()
+        else
+            EitherT.left (Unauthorized (sprintf "Missing permission: %s" action))
+    
+    // 記錄日誌（忽略結果）
+    do! EitherT.lift (auditLog user action)
+    
+    return {| User = user; Action = action; Status = "Authorized" |}
+}
+
+// 執行
+let testAuthorization = async {
+    let! result1 = authorizeUser 1 "write" |> EitherT.run
+    printfn "Admin write: %A" result1  // Ok { User = ...; Action = "write"; ... }
+    
+    let! result2 = authorizeUser 2 "delete" |> EitherT.run
+    printfn "User delete: %A" result2  // Error (Unauthorized "Missing permission: delete")
+    
+    let! result3 = authorizeUser 3 "read" |> EitherT.run
+    printfn "Not found: %A" result3    // Error (NotFound "User not found")
+}
+
+testAuthorization |> Async.RunSynchronously
+```
+
+---
+
+## 7.6 ReaderT：為任意 Monad 添加依賴注入
+
+### ReaderT 的定義
+
+```fsharp
+// ReaderT 包裝了一個函數：環境 -> 底層 Monad
+type ReaderT<'M, 'env, 'a> = ReaderT of ('env -> 'M<'a>)
+
+module ReaderT =
+    let run (ReaderT f) env = f env
+    
+    // 將底層 Monad 提升為 ReaderT
+    let lift m = ReaderT (fun _ -> m)
+    
+    // 從純值創建 ReaderT
+    let return' x = ReaderT (fun _ -> pure x)
+    
+    // 取得環境
+    let ask = ReaderT pure
+    
+    // 取得環境的某個部分
+    let asks f = ReaderT (fun env -> pure (f env))
+    
+    // ReaderT 的 bind 實現
+    let bind f m = ReaderT (fun env ->
+        run m env >>= fun x -> run (f x) env
+    )
+```
+
+### 實戰範例：依賴注入的訂單處理
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 定義環境
+type AppConfig = {
+    DbConnection: string
+    ApiKey: string
+    MaxRetries: int
+    TimeoutSeconds: int
+}
+
+// 定義錯誤型別
+type OrderError =
+    | DatabaseError of string
+    | ApiError of string
+    | ValidationError of string
+
+// 模擬服務（依賴環境）
+let getDbConnection = ReaderT.asks (fun (config: AppConfig) -> config.DbConnection)
+let getApiKey = ReaderT.asks (fun config -> config.ApiKey)
+let getMaxRetries = ReaderT.asks (fun config -> config.MaxRetries)
+
+// 模擬資料庫操作
+let queryUser userId = monad {
+    let! conn = getDbConnection
+    // 使用 conn 查詢資料庫
+    return Ok {| Id = userId; Name = "Alice"; Balance = 1000.0 |}
+}
+
+let queryProduct productId = monad {
+    let! conn = getDbConnection
+    return Ok {| Id = productId; Name = "Laptop"; Price = 999.99; Stock = 10 |}
+}
+
+// 模擬 API 呼叫
+let callPaymentApi amount = monad {
+    let! apiKey = getApiKey
+    let! maxRetries = getMaxRetries
+    
+    // 模擬 API 呼叫，可能失敗
+    if amount <= 1000.0 then
+        return Ok "Payment processed"
+    else
+        return Error (ApiError "Amount exceeds limit")
+}
+
+// 組合：ReaderT<Async<Result<...>>>
+type ReaderAsyncResult<'a> = ReaderT<AsyncResult<'a>, AppConfig, 'a>
+
+let placeOrder userId productId quantity = monad {
+    // 獲取使用者
+    let! user = queryUser userId |> ReaderT.lift
+    
+    // 獲取產品
+    let! product = queryProduct productId |> ReaderT.lift
+    
+    // 驗證庫存
+    do! if quantity <= product.Stock then
+            ReaderT.lift (Ok ())
+        else
+            ReaderT.lift (Error (ValidationError "Insufficient stock"))
+    
+    // 計算總價
+    let total = product.Price * float quantity
+    
+    // 處理付款
+    let! paymentResult = callPaymentApi total |> ReaderT.lift
+    
+    // 返回結果
+    return {| User = user; Product = product; Total = total; Payment = paymentResult |}
+}
+
+// 執行
+let config = {
+    DbConnection = "Server=localhost;Database=Shop"
+    ApiKey = "secret-key-123"
+    MaxRetries = 3
+    TimeoutSeconds = 30
+}
+
+let result = 
+    placeOrder 1 "P001" 2
+    |> ReaderT.run config
+    |> AsyncResult.run
+    |> Async.RunSynchronously
+
+match result with
+| Ok order -> printfn "Order placed: %A" order
+| Error err -> printfn "Error: %A" err
+```
+
+---
+
+## 7.7 Transformer 堆疊：組合多種效果
+
+### 堆疊的概念
+
+Monad Transformer 的真正威力在於**堆疊**（stacking）。我們可以將多個 Transformer 疊在一起，形成一個包含多種效果的組合。
+
+```fsharp
+// 效果堆疊的順序很重要
+// 順序決定了效果的交互方式
+
+// 例如：OptionT (EitherT<Async, _, _>) 
+// 表示：Async<Result<option<'a>, 'e>>
+
+// 例如：EitherT (OptionT<Async, _>)
+// 表示：Async<option<Result<'a, 'e>>>
+```
+
+### 實戰：三層堆疊
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 定義我們的堆疊型別
+// 最外層：可選值（Option）
+// 中間層：錯誤處理（Either）
+// 底層：非同步（Async）
+type AsyncEitherOption<'a, 'e> = OptionT<EitherT<Async, 'a>, 'e>
+
+// 為了方便，定義型別別名
+type Stack<'a, 'e> = OptionT<EitherT<Async, 'a>, 'e>
+
+// 輔助函數：提升不同層級的值
+module Stack =
+    let run (stack: Stack<'a, 'e>) = async {
+        let! eitherResult = stack |> OptionT.run |> EitherT.run
+        return eitherResult
+    }
+    
+    // 從純值創建
+    let return' x = OptionT (EitherT (async { return Ok (Some x) }))
+    
+    // 創建錯誤（跳過 Option 層）
+    let error e = OptionT (EitherT (async { return Error e }))
+    
+    // 創建 None（在 Option 層失敗）
+    let none = OptionT (EitherT (async { return Ok None }))
+    
+    // 從 Async<option<'a>> 提升
+    let liftAsyncOption m = 
+        OptionT (EitherT (m |> map (fun opt -> Ok opt)))
+    
+    // 從 Async<Result<'a, 'e>> 提升
+    let liftAsyncResult m = 
+        OptionT (EitherT (m |> map (fun res -> 
+            match res with
+            | Ok x -> Ok (Some x)
+            | Error e -> Error e)))
+
+// 使用範例：複雜的業務邏輯
+let findUser id = async {
+    // 模擬資料庫查詢
+    if id = 1 then return Some {| Id = 1; Name = "Alice" |}
+    else return None
+}
+
+let findUserOrders user = async {
+    // 模擬訂單查詢
+    if user.Id = 1 then return Ok [1;2;3]
+    else return Error "No orders found"
+}
+
+let processOrder orderId = async {
+    // 模擬訂單處理
+    if orderId = 1 then return Some "Processed"
+    else return None
+}
+
+// 組合所有操作
+let complexWorkflow userId = monad {
+    // 獲取使用者（可能不存在）
+    let! user = Stack.liftAsyncOption (findUser userId)
+    
+    // 獲取訂單（可能失敗）
+    let! orders = Stack.liftAsyncResult (findUserOrders user)
+    
+    // 處理第一個訂單（可能不存在）
+    let! firstOrder = orders |> List.tryHead |> OptionT.lift
+    let! result = Stack.liftAsyncOption (processOrder firstOrder)
+    
+    return {| User = user; OrderCount = List.length orders; Result = result |}
+}
+
+// 執行
+let test = async {
+    let! result1 = complexWorkflow 1 |> Stack.run
+    printfn "User 1: %A" result1  // Ok (Some { User = ...; OrderCount = 3; Result = Some "Processed" })
+    
+    let! result2 = complexWorkflow 2 |> Stack.run
+    printfn "User 2: %A" result2  // Ok None (user not found)
+    
+    let! result3 = complexWorkflow 3 |> Stack.run  // 假設 user 3 存在但沒有訂單
+    printfn "User 3: %A" result3  // Error "No orders found"
+}
+
+test |> Async.RunSynchronously
+```
+
+---
+
+## 7.8 Transformer 堆疊的順序考量
+
+### 順序的重要性
+
+```fsharp
+// 順序 1: OptionT (EitherT<Async, _, _>)
+// 語義：首先處理 Option（可能沒有值），然後處理 Error
+type Stack1 = OptionT<EitherT<Async, 'a>, 'e>
+// 結果型別：Async<Result<option<'a>, 'e>>
+
+// 順序 2: EitherT (OptionT<Async, _>)
+// 語義：首先處理 Error，然後處理 Option
+type Stack2 = EitherT<OptionT<Async, 'a>, 'e>
+// 結果型別：Async<option<Result<'a, 'e>>>
+```
+
+### 實例對比
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// Stack1: Option 在外層
+let stack1Example = monad {
+    let! x = OptionT (EitherT (async { return Ok (Some 5) }))
+    let! y = OptionT (EitherT (async { return Error "error" }))
+    return x + y
+}
+// 結果：Error "error"（Option 層被跳過，直接返回 Error）
+
+// Stack2: Either 在外層
+let stack2Example = monad {
+    let! x = EitherT (OptionT (async { return Some (Ok 5) }))
+    let! y = EitherT (OptionT (async { return Some (Error "error") }))
+    return x + y
+}
+// 結果：Some (Error "error")（Either 失敗，但仍在 Option 中）
+
+// 選擇順序的準則：
+// 1. 哪個效果最可能先觸發？
+// 2. 哪個效果應該優先處理？
+// 3. 業務語義是什麼？
+```
+
+### 常見堆疊模式
+
+| 堆疊順序 | 型別 | 語義 | 使用場景 |
+|----------|------|------|----------|
+| `OptionT<Async, 'a>` | `Async<option<'a>>` | 非同步操作可能沒有結果 | 資料查詢 |
+| `EitherT<Async, 'a, 'e>` | `Async<Result<'a, 'e>>` | 非同步操作可能失敗 | API 呼叫 |
+| `ReaderT<Async, 'env, 'a>` | `'env -> Async<'a>` | 依賴注入的非同步操作 | 應用程式配置 |
+| `OptionT<EitherT<Async, _, _>, _>` | `Async<Result<option<'a>, 'e>>` | 可能沒有結果，也可能失敗 | 資料查詢+錯誤 |
+| `EitherT<OptionT<Async, _>, _>` | `Async<option<Result<'a, 'e>>>` | 可能失敗，但失敗是可選的 | 可恢復的錯誤 |
+| `StateT<ReaderT<Async, 'env>, 's, 'a>` | `'env -> 's -> Async<'a * 's>` | 依賴+狀態+非同步 | 複雜工作流程 |
+
+---
+
+## 7.9 實戰案例：完整的電商後端
+
+### 場景
+
+實作一個電商後端的訂單處理流程，需要處理：
+- 非同步操作（Async）
+- 可能失敗（Result）
+- 依賴注入（Reader）
+- 狀態管理（State - 庫存）
+- 日誌記錄（Writer）
+
+### 完整的堆疊設計
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+open System
+
+// 型別定義
+type AppConfig = {
+    DbConnection: string
+    PaymentApiUrl: string
+    EmailService: string
+}
+
+type InventoryState = Map<string, int>
+
+type LogEntry = { Timestamp: DateTime; Message: string; Level: string }
+
+type OrderError =
+    | UserNotFound of int
+    | ProductNotFound of string
+    | InsufficientStock of string * int
+    | PaymentFailed of string
+    | InventoryUpdateFailed of string
+
+// 定義我們的堆疊
+// 順序：Writer（日誌）-> State（庫存）-> Reader（依賴）-> Either（錯誤）-> Async（非同步）
+type LoggedStateReaderEitherAsync<'a> = 
+    WriterT<StateT<ReaderT<EitherT<Async, 'a>, AppConfig>, InventoryState>, LogEntry list>
+
+// 簡化型別別名
+type App<'a> = LoggedStateReaderEitherAsync<'a>
+
+// 輔助模組
+module App =
+    let run (app: App<'a>) config initialState = async {
+        let! result = 
+            app
+            |> WriterT.run
+            |> StateT.run initialState
+            |> ReaderT.run config
+            |> EitherT.run
+        
+        match result with
+        | Ok (value, (finalState, logs)) -> 
+            return Ok (value, finalState, logs)
+        | Error e -> 
+            return Error e
+    }
+    
+    // 提升函數
+    let liftAsync m = WriterT (StateT (ReaderT (EitherT (m |> map Ok))))
+    let liftResult m = WriterT (StateT (ReaderT (EitherT (async { return m }))))
+    let liftReader m = WriterT (StateT (ReaderT (EitherT (async { return! m }))))
+    let liftState m = WriterT (StateT (ReaderT (EitherT (async { return Ok m }))))
+    let liftWriter m = WriterT (StateT (ReaderT (EitherT (async { return Ok m }))))
+    
+    // 日誌
+    let log level message = 
+        WriterT (StateT (ReaderT (EitherT (async { 
+            return Ok ((), [ { Timestamp = DateTime.Now; Message = message; Level = level } ])
+        }))))
+    
+    let info = log "INFO"
+    let error = log "ERROR"
+    
+    // 狀態操作
+    let getState = StateT.get |> liftState
+    let putState = StateT.put >> liftState
+    let modifyState = StateT.modify >> liftState
+    
+    // 依賴操作
+    let ask = ReaderT.ask |> liftReader
+    let asks = ReaderT.asks >> liftReader
+    
+    // 錯誤處理
+    let fail e = EitherT.left e |> liftAsync
+
+// 業務邏輯實現
+let processOrder userId productId quantity = monad {
+    do! App.info (sprintf "Starting order processing for user %d" userId)
+    
+    // 獲取設定
+    let! config = App.ask
+    
+    // 模擬獲取使用者
+    let! user = 
+        if userId = 1 then 
+            App.liftResult (Ok {| Id = 1; Name = "Alice"; Balance = 1000.0 |})
+        else 
+            App.fail (UserNotFound userId)
+    
+    do! App.info (sprintf "User found: %s" user.Name)
+    
+    // 模擬獲取產品
+    let! product = 
+        if productId = "P001" then 
+            App.liftResult (Ok {| Id = "P001"; Name = "Laptop"; Price = 999.99; Stock = 10 |})
+        else 
+            App.fail (ProductNotFound productId)
+    
+    // 檢查庫存（使用 State）
+    let! inventory = App.getState
+    let currentStock = Map.tryFind productId inventory |> Option.defaultValue 0
+    
+    do! if quantity <= currentStock then
+            App.info (sprintf "Stock available: %d" currentStock)
+        else
+            App.fail (InsufficientStock (productId, currentStock))
+    
+    // 更新庫存（State）
+    let newStock = currentStock - quantity
+    do! App.modifyState (Map.add productId newStock)
+    do! App.info (sprintf "Stock updated: %d -> %d" currentStock newStock)
+    
+    // 計算總價
+    let total = product.Price * float quantity
+    
+    // 模擬付款
+    do! App.info (sprintf "Processing payment of %.2f" total)
+    let! paymentResult = 
+        if total <= user.Balance then
+            App.liftResult (Ok "Payment successful")
+        else
+            App.fail (PaymentFailed "Insufficient balance")
+    
+    // 建立訂單
+    let order = {
+        Id = Guid.NewGuid()
+        UserId = userId
+        ProductId = productId
+        Quantity = quantity
+        Total = total
+        Status = "Placed"
+        Timestamp = DateTime.Now
+    }
+    
+    do! App.info (sprintf "Order created: %A" order.Id)
+    
+    return order
+}
+
+// 批量訂單處理
+let processBulkOrder userId items = monad {
+    do! App.info (sprintf "Processing bulk order for user %d with %d items" userId (List.length items))
+    
+    let! orders = 
+        items
+        |> List.map (fun (productId, quantity) -> processOrder userId productId quantity)
+        |> sequence  // 將 List<App<Order>> 轉為 App<List<Order>>
+    
+    let totalAmount = orders |> List.sumBy (fun o -> o.Total)
+    
+    do! App.info (sprintf "Bulk order completed. Total: %.2f" totalAmount)
+    
+    return (orders, totalAmount)
+}
+
+// 測試
+let test() = async {
+    let config = {
+        DbConnection = "Server=localhost"
+        PaymentApiUrl = "https://api.payment.com"
+        EmailService = "smtp.example.com"
+    }
+    
+    let initialInventory = Map.ofList [("P001", 10); ("P002", 5)]
+    
+    printfn "=== 單一訂單 ==="
+    let! result1 = processOrder 1 "P001" 2 |> App.run config initialInventory
+    match result1 with
+    | Ok (order, finalState, logs) ->
+        printfn "Order placed: %A" order
+        printfn "Final inventory: %A" finalState
+        printfn "Logs:"
+        logs |> List.iter (printfn "  %A")
+    | Error e -> printfn "Error: %A" e
+    
+    printfn "\n=== 批量訂單 ==="
+    let items = [("P001", 3); ("P002", 2)]
+    let! result2 = processBulkOrder 1 items |> App.run config initialInventory
+    match result2 with
+    | Ok (orders, total, finalState, logs) ->
+        printfn "Orders placed: %d" (List.length orders)
+        printfn "Total: %.2f" total
+        printfn "Final inventory: %A" finalState
+    | Error e -> printfn "Error: %A" e
+}
+
+// 執行
+test() |> Async.RunSynchronously
+```
+
+---
+
+## 7.10 實作練習：購物車系統
+
+### 目標
+
+實作一個購物車系統，使用 Monad Transformer 堆疊處理以下效果：
+1. 非同步操作（Async）
+2. 錯誤處理（Either）
+3. 狀態管理（State - 購物車內容）
+4. 日誌記錄（Writer）
+
+### 步驟 1：定義型別
+
+```fsharp
+open FSharpPlus
+open FSharpPlus.Data
+
+// 購物車項目
+type CartItem = { ProductId: string; Name: string; Price: float; Quantity: int }
+
+// 購物車狀態
+type CartState = Map<string, CartItem>
+
+// 日誌條目
+type LogMessage = { Timestamp: System.DateTime; Message: string }
+
+// 錯誤型別
+type CartError =
+    | ProductNotFound of string
+    | InvalidQuantity of int
+    | ItemNotInCart of string
+
+// 定義堆疊：Writer<State<Reader<Async<Result<'a>>>>>
+type CartApp<'a> = 
+    WriterT<StateT<ReaderT<EitherT<Async, 'a>, CartState>, CartState>, LogMessage list>
+```
+
+### 步驟 2：實現輔助函數
+
+```fsharp
+module CartApp =
+    let run (app: CartApp<'a>) initialState = async {
+        let! result = 
+            app
+            |> WriterT.run
+            |> StateT.run initialState
+            |> ReaderT.run
+            |> EitherT.run
+        
+        match result with
+        | Ok (value, (finalState, logs)) -> 
+            return Ok (value, finalState, logs)
+        | Error e -> 
+            return Error e
+    }
+    
+    // 提升函數
+    let liftAsync m = WriterT (StateT (ReaderT (EitherT (m |> map Ok))))
+    let liftResult m = WriterT (StateT (ReaderT (EitherT (async { return m }))))
+    
+    // 日誌
+    let log message = 
+        WriterT (StateT (ReaderT (EitherT (async { 
+            return Ok ((), [ { Timestamp = System.DateTime.Now; Message = message } ])
+        }))))
+    
+    // 狀態操作
+    let getState = StateT.get |> WriterT.lift |> StateT.lift |> ReaderT.lift |> EitherT.lift
+    let putState = StateT.put >> WriterT.lift >> StateT.lift >> ReaderT.lift >> EitherT.lift
+    let modifyState = StateT.modify >> WriterT.lift >> StateT.lift >> ReaderT.lift >> EitherT.lift
+    
+    // 錯誤處理
+    let fail e = EitherT.left e |> WriterT.lift |> StateT.lift |> ReaderT.lift
+```
+
+### 步驟 3：實現業務邏輯
+
+```fsharp
+open FSharpPlus
+
+// 模擬產品資料庫
+let productDb = 
+    Map.ofList [
+        ("P001", { ProductId = "P001"; Name = "Laptop"; Price = 999.99; Quantity = 0 })
+        ("P002", { ProductId = "P002"; Name = "Mouse"; Price = 29.99; Quantity = 0 })
+        ("P003", { ProductId = "P003"; Name = "Keyboard"; Price = 79.99; Quantity = 0 })
+    ]
+
+let findProduct productId = 
+    match Map.tryFind productId productDb with
+    | Some p -> Ok p
+    | None -> Error (ProductNotFound productId)
+
+// 購物車操作
+let addToCart productId quantity = monad {
+    do! CartApp.log (sprintf "Adding %d of %s to cart" quantity productId)
+    
+    // 驗證數量
+    do! if quantity <= 0 then 
+            CartApp.fail (InvalidQuantity quantity)
+        else 
+            CartApp.liftResult (Ok ())
+    
+    // 查找產品
+    let! product = findProduct productId |> CartApp.liftResult
+    
+    // 獲取當前購物車
+    let! cart = CartApp.getState
+    
+    // 更新購物車
+    let existingItem = Map.tryFind productId cart
+    let newQuantity = 
+        match existingItem with
+        | Some item -> item.Quantity + quantity
+        | None -> quantity
+    
+    let updatedItem = { product with Quantity = newQuantity }
+    let newCart = Map.add productId updatedItem cart
+    
+    do! CartApp.putState newCart
+    do! CartApp.log (sprintf "Added to cart. New quantity: %d" newQuantity)
+    
+    return updatedItem
+}
+
+let removeFromCart productId = monad {
+    do! CartApp.log (sprintf "Removing %s from cart" productId)
+    
+    let! cart = CartApp.getState
+    
+    do! if Map.containsKey productId cart then
+            CartApp.liftResult (Ok ())
+        else
+            CartApp.fail (ItemNotInCart productId)
+    
+    let newCart = Map.remove productId cart
+    do! CartApp.putState newCart
+    do! CartApp.log "Item removed from cart"
+    
+    return ()
+}
+
+let updateQuantity productId newQuantity = monad {
+    do! CartApp.log (sprintf "Updating %s quantity to %d" productId newQuantity)
+    
+    let! cart = CartApp.getState
+    
+    let! existingItem = 
+        match Map.tryFind productId cart with
+        | Some item -> CartApp.liftResult (Ok item)
+        | None -> CartApp.fail (ItemNotInCart productId)
+    
+    do! if newQuantity <= 0 then
+            CartApp.fail (InvalidQuantity newQuantity)
+        else
+            CartApp.liftResult (Ok ())
+    
+    let updatedItem = { existingItem with Quantity = newQuantity }
+    let newCart = Map.add productId updatedItem cart
+    
+    do! CartApp.putState newCart
+    do! CartApp.log (sprintf "Quantity updated to %d" newQuantity)
+    
+    return updatedItem
+}
+
+let getCartTotal = monad {
+    let! cart = CartApp.getState
+    let total = cart |> Map.values |> Seq.sumBy (fun i -> i.Price * float i.Quantity)
+    do! CartApp.log (sprintf "Cart total: %.2f" total)
+    return total
+}
+
+let checkout = monad {
+    do! CartApp.log "Starting checkout"
+    
+    let! cart = CartApp.getState
+    let! total = getCartTotal
+    
+    do! if Map.isEmpty cart then
+            CartApp.fail (ProductNotFound "Cart is empty")
+        else
+            CartApp.liftResult (Ok ())
+    
+    // 模擬付款
+    do! CartApp.log (sprintf "Processing payment of %.2f" total)
+    
+    // 清空購物車
+    do! CartApp.putState Map.empty
+    do! CartApp.log "Checkout completed. Cart cleared."
+    
+    return total
+}
+```
+
+### 步驟 4：測試
+
+```fsharp
+let test() = async {
+    let initialState = Map.empty
+    
+    printfn "=== Shopping Cart Demo ==="
+    
+    // 添加商品
+    let! result1 = 
+        monad {
+            do! addToCart "P001" 1
+            do! addToCart "P002" 2
+            do! addToCart "P003" 1
+            let! total = getCartTotal
+            return total
+        }
+        |> CartApp.run initialState
+    
+    match result1 with
+    | Ok (total, finalCart, logs) ->
+        printfn "Cart total: %.2f" total
+        printfn "Items in cart: %d" (Map.count finalCart)
+        printfn "Logs:"
+        logs |> List.iter (printfn "  %s" (string))
+    | Error e -> printfn "Error: %A" e
+    
+    printfn "\n=== Checkout ==="
+    
+    // 結帳（需要先有購物車）
+    let! result2 = 
+        monad {
+            let! total = checkout
+            return total
+        }
+        |> CartApp.run initialState  // 空購物車，應該失敗
+    
+    match result2 with
+    | Ok (total, finalCart, logs) ->
+        printfn "Checkout total: %.2f" total
+        printfn "Final cart: %A" finalCart
+    | Error e -> printfn "Error: %A" e
+}
+
+// 執行
+test() |> Async.RunSynchronously
+```
+
+---
+
+## 本課總結
+
+### 你學到了什麼
+
+1. **Monad Transformer 的概念**：在現有 Monad 上添加新效果
+2. **FSharpPlus.Data 中的 Transformer**：OptionT、EitherT、ReaderT、StateT、WriterT
+3. **Transformer 堆疊**：如何組合多個 Transformer 處理複雜效果
+4. **堆疊順序的重要性**：順序決定效果的交互方式
+5. **實戰應用**：完整的電商後端和購物車系統
+
+### Transformer 對比
+
+| Transformer | 添加的效果 | 底層型別 | 常用方法 |
+|-------------|-----------|----------|----------|
+| `OptionT` | 可選性 | `'M<option<'a>>` | `lift`, `run` |
+| `EitherT` | 錯誤處理 | `'M<Result<'a, 'e>>` | `lift`, `left`, `run` |
+| `ReaderT` | 依賴注入 | `'env -> 'M<'a>` | `ask`, `asks`, `run` |
+| `StateT` | 狀態管理 | `'s -> 'M<'a * 's>` | `get`, `put`, `modify`, `run` |
+| `WriterT` | 日誌記錄 | `'M<'a * 'w>` | `tell`, `listen`, `run` |
+
+### 設計原則
+
+1. **順序即語義**：Transformer 堆疊的順序決定了效果的交互方式
+2. **從內到外思考**：最內層是最底層的效果（通常是 Async），最外層是最高層的效果
+3. **提升函數**：使用 `lift` 在不同層級間移動值
+4. **類型安全**：型別系統確保效果的正確組合
+
+### 下一課預告
+
+第 8 課我們將進行**實戰專案**：
+- 建立一個完整的 Web API 後端
+- 整合所有學過的概念
+- 進階主題：自由么半群（Free Monad）、可伸縮效應
+- 效能調校與最佳實踐
+- 總結與未來學習方向
+
+---
+
+## 練習題
+
+1. **實作 `StateT`** 的簡化版本，並用它來管理一個計數器
+
+2. **將第 4 課的 AsyncResult 改為使用 `EitherT<Async, _, _>`**
+
+3. **設計一個 `ReaderStateEitherAsync` 堆疊**，用於處理需要配置、狀態和錯誤的業務邏輯
+
+4. **實作一個簡單的遊戲狀態機**，使用 `StateT` 管理遊戲狀態，`WriterT` 記錄事件
+
+5. **分析以下堆疊順序的差異**：
+   - `OptionT<EitherT<Async, _, _>, _>`
+   - `EitherT<OptionT<Async, _>, _>`
+
+6. **實作一個 Redis 客戶端**，使用 Transformer 處理連線、錯誤和重試
+
+---
+
+*下一課：第 8 課 - 實戰專案與進階主題*
