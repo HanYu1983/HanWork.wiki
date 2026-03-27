@@ -5592,3 +5592,1066 @@ test() |> Async.RunSynchronously
 ---
 
 *下一課：第 8 課 - 實戰專案與進階主題*
+
+# 第 8 課：實戰專案與進階主題
+
+## 8.1 本課目標與回顧
+
+在過去七課中，我們走過了完整的學習旅程：
+- **第 1-2 課**：計算表達式的基礎與自定義 Builder
+- **第 3 課**：進階模式（Reader、State、Validation）
+- **第 4 課**：組合多種效果（AsyncResult）
+- **第 5 課**：設計模式與最佳實踐
+- **第 6 課**：FSharpPlus 入門與類型類
+- **第 7 課**：Monad Transformer 與效果堆疊
+
+本課將整合所有知識，建立一個**完整的實戰專案**，並探索進階主題：
+1. 完整的 Web API 後端
+2. 領域驅動設計（DDD）與計算表達式的結合
+3. 自由么半群（Free Monad）
+4. 效能調校與診斷
+5. 總結與未來方向
+
+---
+
+## 8.2 實戰專案：電商訂單系統
+
+### 專案概述
+
+我們將建立一個完整的電商訂單系統，包含以下功能：
+- 使用者管理
+- 產品管理
+- 購物車
+- 訂單處理
+- 支付整合
+- 庫存管理
+- 日誌記錄
+
+### 技術棧
+- F# 6.0
+- FSharpPlus
+- Giraffe（Web 框架）
+- 模擬資料庫（使用記憶體儲存）
+
+### 專案結構
+
+```
+Ecommerce/
+├── Domain/
+│   ├── Types.fs          # 領域型別
+│   ├── Errors.fs         # 錯誤型別
+│   └── Events.fs         # 領域事件
+├── Application/
+│   ├── Services.fs       # 應用服務
+│   ├── Commands.fs       # 命令
+│   └── Queries.fs        # 查詢
+├── Infrastructure/
+│   ├── Database.fs       # 資料存取
+│   ├── Payment.fs        # 支付服務
+│   └── Email.fs          # 郵件服務
+├── Api/
+│   ├── Handlers.fs       # HTTP 處理器
+│   └── Program.fs        # 入口點
+└── Tests/
+    ├── UnitTests.fs
+    └── IntegrationTests.fs
+```
+
+---
+
+## 8.3 領域層實作
+
+### Types.fs - 領域型別
+
+```fsharp
+namespace Ecommerce.Domain
+
+open System
+
+// 基礎型別（使用單一案例聯合型別增加型別安全）
+type UserId = UserId of int
+type ProductId = ProductId of string
+type OrderId = OrderId of Guid
+type CartId = CartId of Guid
+type Email = Email of string
+type Money = Money of decimal
+
+// 使用者
+type User = {
+    Id: UserId
+    Email: Email
+    Name: string
+    CreatedAt: DateTime
+    IsActive: bool
+}
+
+// 產品
+type Product = {
+    Id: ProductId
+    Name: string
+    Description: string
+    Price: Money
+    Stock: int
+    Category: string
+}
+
+// 購物車項目
+type CartItem = {
+    ProductId: ProductId
+    ProductName: string
+    Quantity: int
+    UnitPrice: Money
+} with
+    member this.Total = 
+        let (Money price) = this.UnitPrice
+        Money (price * decimal this.Quantity)
+
+// 購物車
+type Cart = {
+    Id: CartId
+    UserId: UserId
+    Items: CartItem list
+    CreatedAt: DateTime
+    UpdatedAt: DateTime
+} with
+    member this.Total = 
+        this.Items |> List.sumBy (fun item -> 
+            let (Money total) = item.Total
+            total) |> Money
+    
+    member this.ItemCount = 
+        this.Items |> List.sumBy (fun item -> item.Quantity)
+
+// 訂單狀態
+type OrderStatus =
+    | Pending
+    | Paid
+    | Shipped
+    | Delivered
+    | Cancelled
+
+// 訂單
+type Order = {
+    Id: OrderId
+    UserId: UserId
+    Items: CartItem list
+    Total: Money
+    Status: OrderStatus
+    CreatedAt: DateTime
+    PaidAt: DateTime option
+    ShippedAt: DateTime option
+}
+```
+
+### Errors.fs - 錯誤型別
+
+```fsharp
+namespace Ecommerce.Domain
+
+type DomainError =
+    | ValidationError of string
+    | NotFound of string
+    | Unauthorized of string
+    | Conflict of string
+    | BusinessRuleViolation of string
+
+type ServiceError =
+    | DomainError of DomainError
+    | InfrastructureError of string
+    | ExternalServiceError of string
+
+type PaymentError =
+    | InsufficientFunds
+    | PaymentGatewayUnavailable
+    | InvalidPaymentMethod
+    | PaymentTimeout
+```
+
+### Events.fs - 領域事件
+
+```fsharp
+namespace Ecommerce.Domain
+
+open System
+
+type DomainEvent =
+    | UserCreated of User
+    | ProductAddedToCart of Cart * Product * int
+    | CartCheckedOut of Cart
+    | OrderPlaced of Order
+    | OrderPaid of Order
+    | OrderShipped of Order
+    | OrderDelivered of Order
+    | InventoryUpdated of ProductId * int
+```
+
+---
+
+## 8.4 應用層實作
+
+### Services.fs - 核心服務（使用 Transformer 堆疊）
+
+```fsharp
+namespace Ecommerce.Application
+
+open System
+open FSharpPlus
+open FSharpPlus.Data
+open Ecommerce.Domain
+
+// 定義應用程式的效果堆疊
+// Reader（設定）-> State（庫存）-> Writer（事件）-> Either（錯誤）-> Async（非同步）
+type AppEnv = {
+    Database: IDatabase
+    PaymentService: IPaymentService
+    EmailService: IEmailService
+    Config: AppConfig
+}
+
+type AppState = {
+    Inventory: Map<ProductId, int>
+    Events: DomainEvent list
+}
+
+type AppError = 
+    | Domain of DomainError
+    | Service of ServiceError
+
+// 應用程式 Monad
+type App<'a> = 
+    ReaderT<EitherT<WriterT<StateT<Async, AppState>, DomainEvent list>, AppError>, AppEnv, 'a>
+
+module App =
+    let run (app: App<'a>) env initialState = async {
+        let! result = 
+            app
+            |> ReaderT.run env
+            |> EitherT.run
+            |> WriterT.run
+            |> StateT.run initialState
+        
+        match result with
+        | Ok (value, (finalState, events)) -> 
+            return Ok (value, finalState, events)
+        | Error e -> 
+            return Error e
+    }
+    
+    // 提升函數
+    let liftAsync m = 
+        ReaderT.lift (EitherT.lift (WriterT.lift (StateT.lift m)))
+    
+    let liftResult m = 
+        ReaderT.lift (EitherT.lift (WriterT.lift (StateT.lift (async { return m }))))
+    
+    let liftEither m = 
+        ReaderT.lift (EitherT.lift (WriterT.lift (StateT.lift (async { return m }))))
+    
+    // 日誌事件
+    let addEvent event = 
+        WriterT.tell [event] 
+        |> StateT.lift 
+        |> EitherT.lift 
+        |> ReaderT.lift
+    
+    // 狀態操作
+    let getState = 
+        StateT.get 
+        |> WriterT.lift 
+        |> EitherT.lift 
+        |> ReaderT.lift
+    
+    let putState state = 
+        StateT.put state 
+        |> WriterT.lift 
+        |> EitherT.lift 
+        |> ReaderT.lift
+    
+    let modifyState f = 
+        StateT.modify f 
+        |> WriterT.lift 
+        |> EitherT.lift 
+        |> ReaderT.lift
+    
+    // 環境操作
+    let ask = ReaderT.ask
+    
+    // 錯誤處理
+    let fail error = 
+        EitherT.left error 
+        |> WriterT.lift 
+        |> StateT.lift 
+        |> ReaderT.lift
+
+// 購物車服務
+module CartService =
+    let addToCart (userId: UserId) (productId: ProductId) (quantity: int) = monad {
+        do! App.addEvent (DomainEvent.ProductAddedToCart (Cart, Product, quantity))
+        
+        // 驗證數量
+        do! if quantity <= 0 then 
+                App.fail (AppError.Domain (ValidationError "Quantity must be positive"))
+            else 
+                App.liftResult (Ok ())
+        
+        // 獲取環境和狀態
+        let! env = App.ask
+        let! state = App.getState
+        
+        // 檢查產品是否存在
+        let! product = 
+            env.Database.GetProduct(productId) 
+            |> App.liftAsync
+            |> App.liftEither
+        
+        match product with
+        | Some p -> 
+            // 檢查庫存
+            let currentStock = Map.tryFind productId state.Inventory |> Option.defaultValue 0
+            do! if quantity > currentStock then
+                    App.fail (AppError.Domain (BusinessRuleViolation "Insufficient stock"))
+                else
+                    App.liftResult (Ok ())
+            
+            // 獲取或創建購物車
+            let! cart = 
+                env.Database.GetCart(userId) 
+                |> App.liftAsync
+                |> App.liftEither
+            
+            let existingCart = cart |> Option.defaultValue {
+                Id = CartId (Guid.NewGuid())
+                UserId = userId
+                Items = []
+                CreatedAt = DateTime.UtcNow
+                UpdatedAt = DateTime.UtcNow
+            }
+            
+            // 更新購物車項目
+            let existingItem = existingCart.Items |> List.tryFind (fun i -> i.ProductId = productId)
+            let updatedItems = 
+                match existingItem with
+                | Some item -> 
+                    existingCart.Items 
+                    |> List.map (fun i -> 
+                        if i.ProductId = productId then 
+                            { i with Quantity = i.Quantity + quantity }
+                        else i)
+                | None ->
+                    { ProductId = productId
+                      ProductName = p.Name
+                      Quantity = quantity
+                      UnitPrice = p.Price } :: existingCart.Items
+            
+            let updatedCart = { existingCart with Items = updatedItems; UpdatedAt = DateTime.UtcNow }
+            
+            // 儲存購物車
+            do! env.Database.SaveCart(updatedCart) |> App.liftAsync |> App.liftEither
+            
+            // 更新庫存（保留給結帳時使用）
+            // 這裡只驗證，不實際扣減
+            
+            return updatedCart
+        | None -> 
+            return! App.fail (AppError.Domain (NotFound (sprintf "Product %A not found" productId)))
+    }
+    
+    let removeFromCart (userId: UserId) (productId: ProductId) = monad {
+        let! env = App.ask
+        
+        let! cart = 
+            env.Database.GetCart(userId) 
+            |> App.liftAsync
+            |> App.liftEither
+        
+        match cart with
+        | Some existingCart ->
+            let updatedItems = existingCart.Items |> List.filter (fun i -> i.ProductId <> productId)
+            let updatedCart = { existingCart with Items = updatedItems; UpdatedAt = DateTime.UtcNow }
+            
+            do! env.Database.SaveCart(updatedCart) |> App.liftAsync |> App.liftEither
+            return updatedCart
+        | None -> 
+            return! App.fail (AppError.Domain (NotFound "Cart not found"))
+    }
+    
+    let checkout (userId: UserId) = monad {
+        let! env = App.ask
+        let! state = App.getState
+        
+        // 獲取購物車
+        let! cart = 
+            env.Database.GetCart(userId) 
+            |> App.liftAsync
+            |> App.liftEither
+        
+        match cart with
+        | Some existingCart when existingCart.Items.Length > 0 ->
+            // 驗證所有項目的庫存
+            let! validationResults = 
+                existingCart.Items
+                |> List.map (fun item -> monad {
+                    let currentStock = Map.tryFind item.ProductId state.Inventory |> Option.defaultValue 0
+                    if item.Quantity <= currentStock then
+                        return Ok item
+                    else
+                        return Error (BusinessRuleViolation (sprintf "Insufficient stock for %s" item.ProductName))
+                })
+                |> sequence
+            
+            let errors = validationResults |> List.choose (function Error e -> Some e | _ -> None)
+            do! if List.isEmpty errors then
+                    App.liftResult (Ok ())
+                else
+                    App.fail (AppError.Domain (BusinessRuleViolation (sprintf "Stock validation failed: %A" errors)))
+            
+            // 創建訂單
+            let order = {
+                Id = OrderId (Guid.NewGuid())
+                UserId = userId
+                Items = existingCart.Items
+                Total = existingCart.Total
+                Status = Pending
+                CreatedAt = DateTime.UtcNow
+                PaidAt = None
+                ShippedAt = None
+            }
+            
+            // 儲存訂單
+            do! env.Database.SaveOrder(order) |> App.liftAsync |> App.liftEither
+            
+            // 清空購物車
+            do! env.Database.DeleteCart(userId) |> App.liftAsync |> App.liftEither
+            
+            // 更新庫存（預訂）
+            let newInventory = 
+                existingCart.Items 
+                |> List.fold (fun inv item -> 
+                    let current = Map.tryFind item.ProductId inv |> Option.defaultValue 0
+                    Map.add item.ProductId (current - item.Quantity) inv) state.Inventory
+            
+            do! App.modifyState (fun s -> { s with Inventory = newInventory })
+            
+            do! App.addEvent (DomainEvent.CartCheckedOut existingCart)
+            do! App.addEvent (DomainEvent.OrderPlaced order)
+            
+            return order
+        | _ -> 
+            return! App.fail (AppError.Domain (NotFound "Cart is empty"))
+    }
+```
+
+---
+
+## 8.5 基礎設施層實作
+
+### Database.fs - 模擬資料庫
+
+```fsharp
+namespace Ecommerce.Infrastructure
+
+open System
+open System.Collections.Concurrent
+open FSharpPlus
+open Ecommerce.Domain
+
+// 資料庫介面
+type IDatabase =
+    abstract GetUser: UserId -> Async<User option>
+    abstract SaveUser: User -> Async<Result<unit, string>>
+    abstract GetProduct: ProductId -> Async<Product option>
+    abstract GetCart: UserId -> Async<Cart option>
+    abstract SaveCart: Cart -> Async<Result<unit, string>>
+    abstract DeleteCart: UserId -> Async<Result<unit, string>>
+    abstract GetOrder: OrderId -> Async<Order option>
+    abstract SaveOrder: Order -> Async<Result<unit, string>>
+    abstract GetOrdersByUser: UserId -> Async<Order list>
+
+// 記憶體資料庫實作
+type InMemoryDatabase() =
+    let users = ConcurrentDictionary<UserId, User>()
+    let products = ConcurrentDictionary<ProductId, Product>()
+    let carts = ConcurrentDictionary<UserId, Cart>()
+    let orders = ConcurrentDictionary<OrderId, Order>()
+    
+    do
+        // 初始化測試資料
+        let testUser = {
+            Id = UserId 1
+            Email = Email "alice@example.com"
+            Name = "Alice"
+            CreatedAt = DateTime.UtcNow
+            IsActive = true
+        }
+        users[UserId 1] <- testUser
+        
+        let testProducts = [
+            { Id = ProductId "P001"; Name = "Laptop"; Description = "High-performance laptop"
+              Price = Money 999.99m; Stock = 10; Category = "Electronics" }
+            { Id = ProductId "P002"; Name = "Mouse"; Description = "Wireless mouse"
+              Price = Money 29.99m; Stock = 50; Category = "Electronics" }
+            { Id = ProductId "P003"; Name = "Keyboard"; Description = "Mechanical keyboard"
+              Price = Money 79.99m; Stock = 30; Category = "Electronics" }
+        ]
+        
+        testProducts |> List.iter (fun p -> products[p.Id] <- p)
+    
+    interface IDatabase with
+        member _.GetUser(id) = 
+            async { return users.TryGetValue id |> function true, u -> Some u | _ -> None }
+        
+        member _.SaveUser(user) = 
+            async { 
+                users[user.Id] <- user
+                return Ok ()
+            }
+        
+        member _.GetProduct(id) = 
+            async { return products.TryGetValue id |> function true, p -> Some p | _ -> None }
+        
+        member _.GetCart(userId) = 
+            async { return carts.TryGetValue userId |> function true, c -> Some c | _ -> None }
+        
+        member _.SaveCart(cart) = 
+            async {
+                carts[cart.UserId] <- cart
+                return Ok ()
+            }
+        
+        member _.DeleteCart(userId) = 
+            async {
+                carts.TryRemove userId |> ignore
+                return Ok ()
+            }
+        
+        member _.GetOrder(id) = 
+            async { return orders.TryGetValue id |> function true, o -> Some o | _ -> None }
+        
+        member _.SaveOrder(order) = 
+            async {
+                orders[order.Id] <- order
+                return Ok ()
+            }
+        
+        member _.GetOrdersByUser(userId) = 
+            async {
+                return orders.Values |> Seq.filter (fun o -> o.UserId = userId) |> Seq.toList
+            }
+```
+
+### Payment.fs - 支付服務
+
+```fsharp
+namespace Ecommerce.Infrastructure
+
+open System
+open FSharpPlus
+open Ecommerce.Domain
+
+type IPaymentService =
+    abstract ProcessPayment: userId: UserId * amount: Money -> Async<Result<unit, PaymentError>>
+
+type MockPaymentService() =
+    interface IPaymentService with
+        member _.ProcessPayment(userId, amount) = async {
+            let (Money amt) = amount
+            // 模擬支付處理
+            do! Async.Sleep 100
+            
+            if amt <= 10000m then
+                return Ok ()
+            else
+                return Error InsufficientFunds
+        }
+
+type EmailService = IEmailService
+
+type IEmailService =
+    abstract SendEmail: toEmail: Email * subject: string * body: string -> Async<Result<unit, string>>
+```
+
+---
+
+## 8.6 API 層實作
+
+### Handlers.fs - HTTP 處理器
+
+```fsharp
+namespace Ecommerce.Api
+
+open System
+open Microsoft.AspNetCore.Http
+open Giraffe
+open FSharpPlus
+open FSharpPlus.Data
+open Ecommerce.Domain
+open Ecommerce.Application
+open Ecommerce.Infrastructure
+
+module Handlers =
+    // 依賴注入的處理器
+    let checkoutHandler (userId: int) : HttpHandler =
+        fun (next: HttpFunc) (ctx: HttpContext) ->
+            task {
+                let env = ctx.GetService<AppEnv>()
+                let initialState = { Inventory = Map.empty; Events = [] }
+                
+                let! result = 
+                    CartService.checkout (UserId userId)
+                    |> App.run env initialState
+                
+                match result with
+                | Ok (order, finalState, events) ->
+                    return! json order next ctx
+                | Error (AppError.Domain (NotFound msg)) ->
+                    ctx.Response.StatusCode <- 404
+                    return! text msg next ctx
+                | Error (AppError.Domain (BusinessRuleViolation msg)) ->
+                    ctx.Response.StatusCode <- 400
+                    return! text msg next ctx
+                | Error e ->
+                    ctx.Response.StatusCode <- 500
+                    return! text (sprintf "Internal error: %A" e) next ctx
+            }
+    
+    let addToCartHandler (userId: int) (productId: string) (quantity: int) : HttpHandler =
+        fun next ctx ->
+            task {
+                let env = ctx.GetService<AppEnv>()
+                let initialState = { Inventory = Map.empty; Events = [] }
+                
+                let! result = 
+                    CartService.addToCart (UserId userId) (ProductId productId) quantity
+                    |> App.run env initialState
+                
+                match result with
+                | Ok (cart, _, _) ->
+                    return! json cart next ctx
+                | Error (AppError.Domain (NotFound msg)) ->
+                    ctx.Response.StatusCode <- 404
+                    return! text msg next ctx
+                | Error (AppError.Domain (ValidationError msg)) ->
+                    ctx.Response.StatusCode <- 400
+                    return! text msg next ctx
+                | Error e ->
+                    ctx.Response.StatusCode <- 500
+                    return! text (sprintf "Internal error: %A" e) next ctx
+            }
+    
+    let getCartHandler (userId: int) : HttpHandler =
+        fun next ctx ->
+            task {
+                let env = ctx.GetService<AppEnv>()
+                let! cart = env.Database.GetCart(UserId userId)
+                
+                match cart with
+                | Some c -> return! json c next ctx
+                | None -> 
+                    ctx.Response.StatusCode <- 404
+                    return! text "Cart not found" next ctx
+            }
+```
+
+### Program.fs - 應用程式入口
+
+```fsharp
+namespace Ecommerce.Api
+
+open System
+open Microsoft.AspNetCore.Builder
+open Microsoft.Extensions.DependencyInjection
+open Microsoft.Extensions.Hosting
+open Giraffe
+open Ecommerce.Infrastructure
+open Ecommerce.Application
+
+module Program =
+    let configureServices (services: IServiceCollection) =
+        // 註冊基礎設施服務
+        services.AddSingleton<IDatabase, InMemoryDatabase>() |> ignore
+        services.AddSingleton<IPaymentService, MockPaymentService>() |> ignore
+        
+        // 註冊應用程式環境
+        services.AddSingleton<AppEnv>(fun sp ->
+            let db = sp.GetService<IDatabase>()
+            let payment = sp.GetService<IPaymentService>()
+            {
+                Database = db
+                PaymentService = payment
+                EmailService = Unchecked.defaultof<_>  // 簡化
+                Config = {
+                    DbConnection = "localhost"
+                    PaymentApiUrl = "https://api.payment.com"
+                    EmailService = "smtp.example.com"
+                }
+            }) |> ignore
+    
+    let webApp =
+        choose [
+            GET >=> route "/health" >=> text "OK"
+            GET >=> routef "/cart/%d" Handlers.getCartHandler
+            POST >=> routef "/cart/%d/add/%s/%d" Handlers.addToCartHandler
+            POST >=> routef "/cart/%d/checkout" Handlers.checkoutHandler
+            setStatusCode 404 >=> text "Not Found"
+        ]
+    
+    [<EntryPoint>]
+    let main args =
+        let builder = WebApplication.CreateBuilder(args)
+        configureServices builder.Services
+        
+        let app = builder.Build()
+        
+        if app.Environment.IsDevelopment() then
+            app.UseDeveloperExceptionPage() |> ignore
+        
+        app.UseGiraffe webApp
+        
+        app.Run()
+        0
+```
+
+---
+
+## 8.7 進階主題：自由么半群（Free Monad）
+
+### 什麼是 Free Monad？
+
+Free Monad 是一種**將計算描述與執行分離**的模式。它允許你定義 DSL（領域特定語言），然後以純函數式的方式組合操作，最後再提供解釋器來實際執行。
+
+### Free Monad 的結構
+
+```fsharp
+open FSharpPlus
+
+// Free Monad 的定義
+type Free<'F, 'a> =
+    | Pure of 'a
+    | Free of 'F<Free<'F, 'a>>
+
+// 用於建立 Free Monad 的輔助函數
+let liftF (command: 'F<'a>) : Free<'F, 'a> = Free (map Pure command)
+
+// Free Monad 的 Functor 和 Monad 實例
+type Free<'F, 'a> with
+    static member inline Map (x, f) =
+        match x with
+        | Pure a -> Pure (f a)
+        | Free cmd -> Free (map (fun k -> map f k) cmd)
+    
+    static member inline Return x = Pure x
+    
+    static member inline Bind (x, f) =
+        match x with
+        | Pure a -> f a
+        | Free cmd -> Free (map (fun k -> k >>= f) cmd)
+```
+
+### 實戰：定義一個購物車 DSL
+
+```fsharp
+// 定義操作
+type CartCommand<'a> =
+    | AddItem of productId: string * quantity: int * (unit -> 'a)
+    | RemoveItem of productId: string * (unit -> 'a)
+    | UpdateQuantity of productId: string * quantity: int * (unit -> 'a)
+    | GetCart of (Cart -> 'a)
+    | Checkout of (Order -> 'a)
+
+// 實現 Functor
+module CartCommand =
+    let map f = function
+        | AddItem (id, qty, next) -> AddItem (id, qty, f << next)
+        | RemoveItem (id, next) -> RemoveItem (id, f << next)
+        | UpdateQuantity (id, qty, next) -> UpdateQuantity (id, qty, f << next)
+        | GetCart next -> GetCart (f << next)
+        | Checkout next -> Checkout (f << next)
+
+// 定義 DSL 的 Smart Constructors
+let addItem productId quantity = 
+    liftF (AddItem (productId, quantity, id))
+
+let removeItem productId = 
+    liftF (RemoveItem (productId, id))
+
+let updateQuantity productId quantity = 
+    liftF (UpdateQuantity (productId, quantity, id))
+
+let getCart = 
+    liftF (GetCart id)
+
+let checkout = 
+    liftF (Checkout id)
+
+// 使用 DSL 撰寫業務邏輯
+let addMultipleItems items = monad {
+    let! cart = getCart
+    do! items |> List.iterM (fun (id, qty) -> addItem id qty)
+    let! updatedCart = getCart
+    return updatedCart
+}
+
+let complexWorkflow = monad {
+    do! addItem "P001" 2
+    do! addItem "P002" 1
+    let! cart = getCart
+    printfn "Cart after adding: %A" cart
+    do! updateQuantity "P001" 3
+    do! removeItem "P002"
+    let! order = checkout
+    return order
+}
+```
+
+### 解釋器：執行 DSL
+
+```fsharp
+// 定義解釋器型別
+type CartInterpreter<'a> = 
+    CartCommand<'a> -> 'a
+
+// 純函數式解釋器（狀態）
+let interpretPure initialState = 
+    let rec interpret state = function
+        | Pure x -> (x, state)
+        | Free cmd ->
+            match cmd with
+            | AddItem (id, qty, next) ->
+                let newState = Map.add id qty state
+                interpret newState (next ())
+            | RemoveItem (id, next) ->
+                let newState = Map.remove id state
+                interpret newState (next ())
+            | UpdateQuantity (id, qty, next) ->
+                let newState = Map.add id qty state
+                interpret newState (next ())
+            | GetCart next ->
+                interpret state (next state)
+            | Checkout next ->
+                let order = { Id = Guid.NewGuid(); Items = state |> Map.toList; Total = 0.0 }
+                interpret state (next order)
+    
+    fun program -> interpret initialState program
+
+// 非同步解釋器（Async）
+let interpretAsync (db: IDatabase) = 
+    let rec interpret = function
+        | Pure x -> async { return x }
+        | Free cmd ->
+            match cmd with
+            | AddItem (id, qty, next) -> async {
+                do! db.AddToCart(id, qty)
+                return! interpret (next ())
+            }
+            | RemoveItem (id, next) -> async {
+                do! db.RemoveFromCart(id)
+                return! interpret (next ())
+            }
+            | UpdateQuantity (id, qty, next) -> async {
+                do! db.UpdateQuantity(id, qty)
+                return! interpret (next ())
+            }
+            | GetCart next -> async {
+                let! cart = db.GetCart()
+                return! interpret (next cart)
+            }
+            | Checkout next -> async {
+                let! order = db.Checkout()
+                return! interpret (next order)
+            }
+    
+    interpret
+
+// 使用
+let program = complexWorkflow
+
+// 使用純解釋器測試
+let initialState = Map.empty
+let result, finalState = interpretPure initialState program
+printfn "Result: %A" result
+printfn "Final state: %A" finalState
+
+// 使用非同步解釋器執行
+let asyncResult = interpretAsync realDb program |> Async.RunSynchronously
+```
+
+### Free Monad 的優勢
+
+1. **測試性**：可以用純解釋器測試業務邏輯，不需 mock
+2. **關注點分離**：業務邏輯（What）與執行（How）分離
+3. **可組合性**：DSL 操作可以自由組合
+4. **多種解釋器**：可以為同一 DSL 提供多種執行方式（測試、生產、模擬）
+
+---
+
+## 8.8 效能調校與診斷
+
+### 常見效能瓶頸
+
+1. **過度使用計算表達式**
+```fsharp
+// 不推薦：在迴圈中使用計算表達式
+for i in 1..1000000 do
+    let! result = asyncResult { return i * 2 }
+
+// 推薦：批量處理
+let! results = 
+    [1..1000000] 
+    |> List.map (fun i -> async { return i * 2 })
+    |> Async.Parallel
+    |> AsyncResult.liftAsync
+```
+
+2. **不必要的 Transformer 堆疊**
+```fsharp
+// 如果只需要 Async<Result<...>>，不需要完整的 ReaderT+StateT
+type SimpleApp<'a> = EitherT<Async, 'a, Error>
+
+// 只在需要時才添加更多 Transformer
+```
+
+3. **大型資料結構的頻繁複製**
+```fsharp
+// StateT 每次修改都會複製整個狀態
+// 對於大型狀態，考慮使用可變引用（在受控範圍內）
+type AppState = { mutable Inventory: Map<string, int> }
+```
+
+### 效能診斷工具
+
+```fsharp
+// 測量執行時間
+let measureTime operation = monad {
+    let sw = System.Diagnostics.Stopwatch()
+    sw.Start()
+    let! result = operation
+    sw.Stop()
+    printfn "Operation took %d ms" sw.ElapsedMilliseconds
+    return result
+}
+
+// 使用
+let result = measureTime (complexOperation)
+
+// 使用 MiniProfiler 或其他工具
+let profile name operation = monad {
+    use! _ = MiniProfiler.Current.Step(name)
+    return! operation
+}
+```
+
+### 記憶體優化
+
+```fsharp
+// 使用結構化資料而非類別
+[<Struct>]
+type CartItem = {
+    ProductId: string
+    Quantity: int
+}
+
+// 使用陣列而非列表（效能關鍵路徑）
+let processItems (items: CartItem[]) = ...
+
+// 避免大型不可變資料結構的頻繁複製
+// 考慮使用 FSharp.Collections.HashSet 或 System.Collections.Immutable
+```
+
+---
+
+## 8.9 總結與未來方向
+
+### 學習旅程回顧
+
+| 課數 | 主題 | 核心收穫 |
+|------|------|----------|
+| 1 | 基礎 | 理解計算表達式的直覺 |
+| 2 | 自定義 Builder | 實作 Option 和 Result |
+| 3 | 進階模式 | Reader、State、Validation |
+| 4 | 效果組合 | AsyncResult 組合 Builder |
+| 5 | 設計模式 | 最佳實踐和測試 |
+| 6 | FSharpPlus | 類型類和通用抽象 |
+| 7 | Transformer | 優雅的效果堆疊 |
+| 8 | 實戰 | 完整應用和進階主題 |
+
+### 關鍵原則
+
+1. **漸進式採用**：從簡單的計算表達式開始，需要時再引入複雜抽象
+2. **型別優先**：讓型別指導設計，用型別編譯時捕捉錯誤
+3. **可組合性**：設計小的、可組合的抽象
+4. **效能意識**：理解抽象的開銷，在關鍵路徑做出權衡
+
+### 進階學習資源
+
+1. **書籍**
+   - "Domain Modeling Made Functional" by Scott Wlaschin
+   - "F# for Fun and Profit" (線上)
+   - "Category Theory for Programmers" by Bartosz Milewski
+
+2. **函式庫**
+   - FSharpPlus - 類型類和 Transformer
+   - FsToolkit.ErrorHandling - 實用的組合 Builder
+   - Giraffe - Web 框架
+   - Saturn - 另一種 Web 框架選擇
+
+3. **社群**
+   - F# 軟體基金會 (fsharp.org)
+   - F# Slack 頻道
+   - /r/fsharp Reddit
+
+### 最後的建議
+
+```fsharp
+// 記住：優雅不等於複雜
+// 簡單的程式碼往往比"聰明"的程式碼更好
+
+// 好：清晰的業務邏輯
+let processOrder order = asyncResult {
+    let! validOrder = validateOrder order
+    let! payment = processPayment validOrder
+    let! inventory = updateInventory validOrder
+    return createOrder validOrder payment inventory
+}
+
+// 不好：過度抽象的程式碼
+let processOrder order = 
+    Kleisli(validateOrder) 
+    >=> Kleisli(processPayment) 
+    >=> Kleisli(updateInventory) 
+    >=> Kleisli(createOrder)
+    <*> order
+
+// 找到適合你團隊的平衡點
+```
+
+### 結語
+
+計算表達式和 Monad Transformer 是強大的工具，但它們只是工具。**真正的價值在於它們如何幫助你編寫更正確、更可維護、更可組合的程式碼**。
+
+無論你選擇使用內建計算表達式、自定義 Builder，還是完整的 FSharpPlus 生態系，重要的是理解每種抽象的成本和收益，並在適當的場景做出明智的選擇。
+
+現在，你已經準備好在真實世界中應用這些知識了！
+
+---
+
+*課程結束*
+
+## 附錄：練習題解答
+
+（此處可包含各課練習題的參考解答）
+
+## 附錄：術語表
+
+| 術語 | 說明 |
+|------|------|
+| 計算表達式 | F# 的語法糖，用於簡化 Monad 操作 |
+| Monad | 一種抽象，允許串接帶有上下文的計算 |
+| Functor | 支援 map 操作的型別 |
+| Applicative | 支援 apply 操作的型別 |
+| Monad Transformer | 組合 Monad 的工具 |
+| 類型類 | 一種臨床多態機制 |
+| SRTP | 靜態解析型別參數 |
+
+---
+
+*感謝你完成這份教科書！希望你在 F# 函數式編程的旅程中獲得樂趣和成長。*
