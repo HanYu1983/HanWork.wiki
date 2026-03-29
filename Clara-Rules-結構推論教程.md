@@ -1013,3 +1013,527 @@ Clara Rules 的規則執行是**非確定性**的，不保證特定順序：
 ---
 
 是否需要我繼續撰寫**第3章：多事實交叉匹配**？
+# 第3章：多事實交叉匹配
+
+## 3.1 學習目標
+
+完成本章後，你將能夠：
+
+- 掌握多個事實之間的交叉匹配技巧
+- 理解變數綁定在跨事實關聯中的作用
+- 實現複雜的關係推論（如裝備系統、仇恨列表）
+- 使用多條件組合進行集合操作
+- 避免常見的交叉匹配陷阱
+
+---
+
+## 3.2 核心概念
+
+### 3.2.1 什麼是交叉匹配？
+
+交叉匹配（Cross-matching）是指規則同時匹配多個不同類型的事實，並透過**共享變數**建立它們之間的關聯：
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    交叉匹配示意圖                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   Unit (id = "u1")  ←── 共享變數 ?id ──→  Equipment (unit-id = "u1")  │
+│        │                              │                     │
+│        └────────── 規則觸發 ───────────┘                     │
+│                                                             │
+│   [Unit (= id ?id)]                                        │
+│   [Equipment (= unit-id ?id)]                              │
+│   =>                                                       │
+│   計算總攻擊力 = Unit.base-attack + Equipment.attack-bonus  │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 3.2.2 交叉匹配的類型
+
+| 類型 | 說明 | 範例 |
+|------|------|------|
+| **一對一** | 一個事實關聯另一個事實 | 單位 ↔ 裝備 |
+| **一對多** | 一個事實關聯多個事實 | 單位 ↔ 多個 Buff |
+| **多對多** | 多個事實互相關聯 | 仇恨列表（多個單位互相仇恨） |
+| **鏈式關聯** | 透過中間事實間接關聯 | 單位 → 隊伍 → 陣營 |
+
+---
+
+## 3.3 基礎交叉匹配
+
+### 3.3.1 一對一關聯：裝備系統
+
+```clojure
+(ns tutorial.ch03
+  (:require [clara.rules :refer :all]))
+
+;; 事實定義
+(defrecord Unit [id name base-attack base-defense])
+(defrecord Equipment [id unit-id slot attack-bonus defense-bonus])
+(defrecord TotalStats [unit-id total-attack total-defense])
+
+;; 規則：計算單位總屬性（基礎 + 裝備）
+(defrule calculate-total-stats
+  [Unit (= id ?id) (= base-attack ?base-attack) (= base-defense ?base-defense)]
+  [Equipment (= unit-id ?id) (= attack-bonus ?attack-bonus) (= defense-bonus ?defense-bonus)]
+  =>
+  (insert! (->TotalStats ?id 
+                         (+ ?base-attack ?attack-bonus)
+                         (+ ?base-defense ?defense-bonus))))
+
+;; 問題：如果單位有多件裝備，這條規則會觸發多次
+```
+
+### 3.3.2 一對多關聯：多件裝備聚合
+
+使用 `accumulate` 聚合多個裝備：
+
+```clojure
+;; 規則：聚合所有裝備的加成
+(defrule calculate-total-stats-with-accumulate
+  [Unit (= id ?id) (= base-attack ?base-attack) (= base-defense ?base-defense)]
+  [?equipments <- (acc/all) :from [Equipment (= unit-id ?id)]]
+  =>
+  (let [total-attack (+ ?base-attack 
+                        (reduce + (map :attack-bonus ?equipments)))
+        total-defense (+ ?base-defense 
+                         (reduce + (map :defense-bonus ?equipments)))]
+    (insert! (->TotalStats ?id total-attack total-defense))))
+```
+
+---
+
+## 3.4 進階交叉匹配模式
+
+### 3.4.1 鏈式關聯：透過中間事實
+
+```clojure
+;; 事實定義
+(defrecord Unit [id name team-id])
+(defrecord Team [id name bonus-attack])
+(defrecord Formation [team-id formation-type])
+
+;; 規則：計算單位在陣型中的加成（單位 → 隊伍 → 陣型）
+(defrule calculate-formation-bonus
+  [Unit (= id ?unit-id) (= team-id ?team-id)]
+  [Team (= id ?team-id) (= bonus-attack ?team-bonus)]
+  [Formation (= team-id ?team-id) (= formation-type ?formation)]
+  (not [FormationBonus (= unit-id ?unit-id)])
+  =>
+  (let [formation-bonus (case ?formation
+                          :offensive 0.3
+                          :defensive 0.1
+                          :standard 0.0)]
+    (insert! (->FormationBonus ?unit-id (+ ?team-bonus formation-bonus)))))
+```
+
+### 3.4.2 多對多關聯：仇恨系統
+
+```clojure
+;; 仇恨記錄
+(defrecord Hate [source-id target-id amount])
+
+;; 仇恨列表聚合結果
+(defrecord TopHateTarget [source-id target-id hate-amount])
+
+;; 規則：為每個攻擊者找出仇恨最高的目標
+(defrule find-top-hate-target
+  [Unit (= id ?source-id)]  ;; 每個單位
+  [?hates <- (acc/all) :from [Hate (= source-id ?source-id)]]  ;; 該單位的所有仇恨
+  =>
+  (when-let [top-hate (->> ?hates
+                           (sort-by :amount >)
+                           first)]
+    (insert! (->TopHateTarget ?source-id 
+                              (:target-id top-hate) 
+                              (:amount top-hate)))))
+
+;; 規則：AI 攻擊最高仇恨目標
+(defrule ai-attack-top-hate
+  [TopHateTarget (= source-id ?source-id) (= target-id ?target-id)]
+  [Unit (= id ?source-id) :as ?attacker]
+  [Unit (= id ?target-id) (= hp ?hp) (> ?hp 0)]
+  (not [AttackCooldown (= unit-id ?source-id)])
+  =>
+  (insert! (->AttackEvent ?source-id ?target-id 50))
+  (insert! (->AttackCooldown ?source-id 1000)))  ;; 冷卻 1 秒
+```
+
+### 3.4.3 多重條件約束
+
+```clojure
+;; 規則：找出可以被一擊必殺的單位
+(defrule find-oneshot-target
+  [Unit (= id ?attacker-id) (= attack ?attack)]
+  [Unit (= id ?target-id) (= hp ?hp) (= defense ?defense) 
+   (not= ?target-id ?attacker-id)]  ;; 不能是自己
+  [TotalBonus (= unit-id ?attacker-id) (= bonus ?bonus)]
+  (>= (+ ?attack ?bonus) (+ ?hp ?defense))  ;; 總攻擊 ≥ 總防禦+生命
+  (not [OneshotTarget (= attacker-id ?attacker-id) (= target-id ?target-id)])
+  =>
+  (insert! (->OneshotTarget ?attacker-id ?target-id)))
+```
+
+---
+
+## 3.5 集合操作與累加器
+
+### 3.5.1 使用 acc/all 收集所有匹配
+
+```clojure
+;; 規則：收集戰場上所有敵方單位
+(defrule collect-enemies
+  [Battlefield (= battle-id ?battle-id)]
+  [?enemies <- (acc/all) :from [Unit (= team :enemy) (= battle-id ?battle-id)]]
+  =>
+  (insert! (->EnemyList ?battle-id ?enemies)))
+
+;; 規則：計算平均敵方等級
+(defrule calculate-average-enemy-level
+  [?enemies <- (acc/all) :from [Unit (= team :enemy)]]
+  (not [AverageEnemyLevel])
+  =>
+  (let [avg-level (->> ?enemies
+                       (map :level)
+                       (reduce + 0)
+                       (/ (count ?enemies)))]
+    (insert! (->AverageEnemyLevel avg-level))))
+```
+
+### 3.5.2 使用 acc/max 和 acc/min
+
+```clojure
+;; 規則：找出攻擊力最高的單位
+(defrule find-max-attack-unit
+  [?max-attack <- (acc/max :attack) :from [Unit]]
+  [?max-unit <- (acc/all) :from [Unit (= attack ?max-attack)]]
+  =>
+  (insert! (->HighestAttackUnit (:id (first ?max-unit)) ?max-attack)))
+
+;; 規則：找出生命值最低的友方單位（治療優先級）
+(defrule find-lowest-hp-ally
+  [?min-hp <- (acc/min :hp) :from [Unit (= team :friendly)]]
+  [?target <- (acc/all) :from [Unit (= team :friendly) (= hp ?min-hp)]]
+  (not [HealTarget])
+  =>
+  (insert! (->HealTarget (:id (first ?target)) ?min-hp)))
+```
+
+### 3.5.3 自定義累加器
+
+```clojure
+;; 自定義累加器：計算標準差
+(defn std-dev-accumulator []
+  (let [values (atom [])]
+    (reify clara.rules.accumulators/Accumulator
+      (add [this fact]
+        (swap! values conj fact)
+        this)
+      (remove [this fact]
+        (swap! values #(remove #{fact} %))
+        this)
+      (retract [this fact]
+        (swap! values #(remove #{fact} %))
+        this)
+      (value [this]
+        (let [n (count @values)
+              mean (/ (reduce + @values) n)
+              variance (/ (reduce + (map #(Math/pow (- % mean) 2) @values)) n)]
+          (Math/sqrt variance))))))
+
+;; 使用自定義累加器
+(defrule calculate-hp-std-dev
+  [?hp-values <- (std-dev-accumulator) :from [Unit (= hp ?hp)]]
+  =>
+  (insert! (->HPStandardDeviation ?hp-values)))
+```
+
+---
+
+## 3.6 完整範例：團隊戰鬥系統
+
+### 3.6.1 事實定義
+
+```clojure
+(ns tutorial.ch03
+  (:require [clara.rules :refer :all]))
+
+;; 單位
+(defrecord Unit [id name team hp max-hp attack defense level])
+
+;; 技能
+(defrecord Skill [id name type power cooldown])
+
+;; 增益效果
+(defrecord Buff [id unit-id type value duration])
+
+;; 戰鬥事件
+(defrecord AttackEvent [source-id target-id damage])
+(defrecord HealEvent [source-id target-id amount])
+
+;; 推論結果
+(defrecord UnitTotalStats [unit-id total-attack total-defense])
+(defrecord NearbyEnemies [unit-id enemies])
+(defrecord BestHealTarget [target-id priority])
+(defrecord TeamAdvantage [team-id advantage-score])
+```
+
+### 3.6.2 規則定義
+
+```clojure
+;; 規則1：計算單位總屬性（考慮 Buff）
+(defrule calculate-unit-stats
+  [Unit (= id ?id) (= attack ?base-attack) (= defense ?base-defense)]
+  [?buffs <- (acc/all) :from [Buff (= unit-id ?id)]]
+  =>
+  (let [attack-bonus (reduce + (map :value (filter #(= :attack (:type %)) ?buffs)) 0)
+        defense-bonus (reduce + (map :value (filter #(= :defense (:type %)) ?buffs)) 0)]
+    (insert! (->UnitTotalStats ?id 
+                               (+ ?base-attack attack-bonus)
+                               (+ ?base-defense defense-bonus)))))
+
+;; 規則2：找出附近的敵人（距離 < 10）
+(defrule find-nearby-enemies
+  [Unit (= id ?id) (= team ?team) (= x ?x) (= y ?y)]
+  [?enemies <- (acc/all) :from [Unit (= team ?enemy-team) 
+                                 (not= ?enemy-team ?team)
+                                 (< (Math/sqrt (+ (Math/pow (- x x) 2) 
+                                                  (Math/pow (- y y) 2))) 10)]]
+  =>
+  (insert! (->NearbyEnemies ?id (map :id ?enemies))))
+
+;; 規則3：AI 選擇攻擊目標（優先攻擊血量最低的附近敵人）
+(defrule ai-select-target
+  [Unit (= id ?id) (= team :enemy) (not [AttackCooldown (= unit-id ?id)])]
+  [NearbyEnemies (= unit-id ?id) (= enemies ?enemies)]
+  [?min-hp <- (acc/min :hp) :from [Unit (= id ?enemy-id) (contains? (set ?enemies) ?enemy-id)]]
+  [?target <- (acc/all) :from [Unit (= id ?enemy-id) (= hp ?min-hp) (contains? (set ?enemies) ?enemy-id)]]
+  =>
+  (let [target-id (:id (first ?target))]
+    (insert! (->AttackEvent ?id target-id 50))))
+
+;; 規則4：治療者選擇治療目標（優先治療血量最低的友方）
+(defrule healer-select-target
+  [Unit (= id ?id) (= team :friendly) (= role :healer)]
+  [?min-hp <- (acc/min :hp) :from [Unit (= team :friendly) (not= id ?id) (> hp 0)]]
+  [?target <- (acc/all) :from [Unit (= team :friendly) (= hp ?min-hp) (not= id ?id)]]
+  (not [HealCooldown (= unit-id ?id)])
+  =>
+  (let [target-id (:id (first ?target))
+        heal-amount 30]
+    (insert! (->HealEvent ?id target-id heal-amount))))
+
+;; 規則5：計算團隊優勢（統計雙方總戰力）
+(defrule calculate-team-advantage
+  [?friendly-stats <- (acc/all) :from [UnitTotalStats (= unit-id ?id)] 
+                       :from [Unit (= id ?id) (= team :friendly)]]
+  [?enemy-stats <- (acc/all) :from [UnitTotalStats (= unit-id ?id)] 
+                     :from [Unit (= id ?id) (= team :enemy)]]
+  =>
+  (let [friendly-power (reduce + (map :total-attack ?friendly-stats))
+        enemy-power (reduce + (map :total-attack ?enemy-stats))
+        advantage (- friendly-power enemy-power)]
+    (insert! (->TeamAdvantage :friendly advantage))))
+
+;; 規則6：劣勢方獲得士氣加成
+(defrule underdog-morale-bonus
+  [TeamAdvantage (= team-id :friendly) (= advantage-score ?score) (< ?score 0)]
+  [Unit (= team :friendly) (= id ?id) :as ?unit]
+  (not [Buff (= unit-id ?id) (= type :morale)])
+  =>
+  (insert! (->Buff (str "morale-" ?id) ?id :morale 20 5)))
+```
+
+### 3.6.3 執行範例
+
+```clojure
+(defn simulate-team-battle []
+  (let [session (-> (mk-session 'tutorial.ch03)
+                    (insert (->Unit "u1" "戰士" :friendly 100 100 30 20 5))
+                    (insert (->Unit "u2" "牧師" :friendly 80 80 10 15 4))
+                    (insert (->Unit "u3" "法師" :friendly 70 70 40 10 6))
+                    (insert (->Unit "e1" "獸人" :enemy 90 90 35 15 5))
+                    (insert (->Unit "e2" "哥布林" :enemy 50 50 20 5 3))
+                    (insert (->Unit "e3" "巨魔" :enemy 120 120 25 20 4))
+                    (fire-rules))]
+    
+    (println "=== 團隊戰鬥分析 ===")
+    (println "單位總屬性:" (query session UnitTotalStats))
+    (println "團隊優勢:" (query session TeamAdvantage))
+    (println "士氣加成:" (query session Buff))
+    (println "攻擊事件:" (query session AttackEvent))
+    (println "治療事件:" (query session HealEvent))))
+```
+
+---
+
+## 3.7 常見陷阱與解決方案
+
+### 3.7.1 規則無限循環
+
+```clojure
+;; ❌ 錯誤：會導致無限循環
+(defrule infinite-loop
+  [Unit (= id ?id) (= hp ?hp)]
+  (not [UnitStatus (= id ?id)])
+  =>
+  (insert! (->UnitStatus ?id :active))
+  (update! ?unit assoc :hp ?hp))  ;; 更新觸發規則重新匹配
+
+;; ✅ 正確：使用標記避免重複處理
+(defrule safe-update
+  [Unit (= id ?id) (= hp ?hp) (not [UpdatingUnit (= id ?id)])]
+  =>
+  (insert! (->UpdatingUnit ?id))
+  (update! ?unit assoc :hp (calculate-new-hp ?hp)))
+```
+
+### 3.7.2 重複觸發
+
+```clojure
+;; ❌ 錯誤：多個裝備會觸發多次
+(defrule duplicate-trigger
+  [Unit (= id ?id)]
+  [Equipment (= unit-id ?id)]
+  =>
+  (println "Processing unit" ?id))  ;; 每件裝備觸發一次
+
+;; ✅ 正確：使用累加器避免重複
+(defrule single-trigger
+  [Unit (= id ?id)]
+  [?equipments <- (acc/all) :from [Equipment (= unit-id ?id)]]
+  =>
+  (println "Processing unit" ?id "with" (count ?equipments) "equipments"))
+```
+
+### 3.7.3 事實版本衝突
+
+```clojure
+;; ❌ 錯誤：同時更新多個事實導致不一致
+(defrule inconsistent-update
+  [Unit (= id ?id) (= hp ?hp) :as ?unit]
+  [Buff (= unit-id ?id) (= value ?buff-value)]
+  =>
+  (update! ?unit assoc :hp (+ ?hp ?buff-value))
+  (retract! ?buff))  ;; 可能在 update 後 Buff 已變化
+
+;; ✅ 正確：先計算再更新
+(defrule consistent-update
+  [Unit (= id ?id) (= hp ?hp) :as ?unit]
+  [?buffs <- (acc/all) :from [Buff (= unit-id ?id)]]
+  =>
+  (let [total-buff (reduce + (map :value ?buffs) 0)
+        new-hp (+ ?hp total-buff)]
+    (update! ?unit assoc :hp new-hp)
+    (doseq [?buff ?buffs]
+      (retract! ?buff))))
+```
+
+---
+
+## 3.8 推論流程圖
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                  團隊戰鬥系統推論流程                            │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│   初始事實: 3個友方單位 + 3個敵方單位                           │
+│                    │                                            │
+│                    ▼                                            │
+│   ┌────────────────────────────────────────────────────┐        │
+│   │ 階段1: 屬性計算                                      │        │
+│   │ 規則: calculate-unit-stats                          │        │
+│   │ 輸入: Unit + Buff                                   │        │
+│   │ 輸出: UnitTotalStats                                │        │
+│   └────────────────────────────────────────────────────┘        │
+│                    │                                            │
+│                    ▼                                            │
+│   ┌────────────────────────────────────────────────────┐        │
+│   │ 階段2: 位置分析                                      │        │
+│   │ 規則: find-nearby-enemies                           │        │
+│   │ 輸入: Unit (位置)                                   │        │
+│   │ 輸出: NearbyEnemies                                 │        │
+│   └────────────────────────────────────────────────────┘        │
+│                    │                                            │
+│                    ▼                                            │
+│   ┌────────────────────────────────────────────────────┐        │
+│   │ 階段3: 目標選擇                                      │        │
+│   │ 規則: ai-select-target + healer-select-target       │        │
+│   │ 輸入: Unit + NearbyEnemies + UnitTotalStats        │        │
+│   │ 輸出: AttackEvent + HealEvent                       │        │
+│   └────────────────────────────────────────────────────┘        │
+│                    │                                            │
+│                    ▼                                            │
+│   ┌────────────────────────────────────────────────────┐        │
+│   │ 階段4: 團隊分析                                      │        │
+│   │ 規則: calculate-team-advantage + underdog-morale-bonus│     │
+│   │ 輸入: UnitTotalStats                                │        │
+│   │ 輸出: TeamAdvantage + Buff (士氣)                    │        │
+│   └────────────────────────────────────────────────────┘        │
+│                    │                                            │
+│                    ▼                                            │
+│   ┌────────────────────────────────────────────────────┐        │
+│   │ 階段5: 循環                                          │        │
+│   │ 新 Buff 觸發規則1重新計算屬性 → 可能觸發新目標選擇     │        │
+│   └────────────────────────────────────────────────────┘        │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 3.9 進階練習
+
+### 練習1：連鎖反應系統
+
+實作一個元素反應系統，包含：
+
+- `FireStatus`、`WaterStatus`、`ElectricStatus`
+- 規則1：`FireStatus` + `WaterStatus` → `VaporizeEvent`（傷害 × 1.5）
+- 規則2：`WaterStatus` + `ElectricStatus` → `ElectroshockEvent`（持續傷害 3 回合）
+- 規則3：`FireStatus` + `ElectricStatus` → `OverloadEvent`（範圍爆炸）
+- 規則4：反應觸發後，消耗原有狀態
+
+### 練習2：指揮鏈系統
+
+實作一個軍隊指揮系統：
+
+- `Commander`（指揮官，帶有 aura-radius 和 aura-bonus）
+- `Soldier`（士兵，帶有 commander-id）
+- 規則1：計算士兵在指揮官光環內的加成
+- 規則2：指揮官死亡時，移除所有加成並插入 `MoraleBreak` 狀態
+- 規則3：選出新的指揮官（等級最高或軍階最高）
+
+### 練習3：資源分配系統
+
+實作一個團隊資源分配系統：
+
+- `Resource`（資源總量）
+- `Request`（單位請求資源，帶有 priority 和 amount）
+- 規則1：計算總請求量
+- 規則2：若資源充足，按優先級分配
+- 規則3：若資源不足，按優先級比例分配
+- 規則4：分配後更新資源餘額
+
+---
+
+## 3.10 小結
+
+本章涵蓋了多事實交叉匹配的核心概念：
+
+| 重點 | 說明 |
+|------|------|
+| **共享變數** | 透過相同變數名在不同事實間建立關聯 |
+| **一對一/一對多** | 使用累加器處理多個相關事實 |
+| **鏈式關聯** | 透過中間事實建立間接關係 |
+| **集合操作** | `acc/all`、`acc/max`、`acc/min` 和自定義累加器 |
+| **常見陷阱** | 無限循環、重複觸發、事實版本衝突 |
+
+下一步，我們將在第4章學習**累加器進階用法**，掌握更複雜的聚合與統計功能。
+
+---
+
+是否需要我繼續撰寫**第4章：累加器進階用法**？
