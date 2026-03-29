@@ -1537,3 +1537,687 @@ Clara Rules 的規則執行是**非確定性**的，不保證特定順序：
 ---
 
 是否需要我繼續撰寫**第4章：累加器進階用法**？
+# 第4章：累加器進階用法
+
+## 4.1 學習目標
+
+完成本章後，你將能夠：
+
+- 掌握 Clara Rules 內建累加器的完整用法
+- 理解累加器的增量更新機制
+- 實作自定義累加器解決複雜聚合問題
+- 使用累加器進行條件篩選與轉換
+- 組合多個累加器實現複雜統計
+
+---
+
+## 4.2 核心概念
+
+### 4.2.1 什麼是累加器？
+
+累加器（Accumulator）是 Clara Rules 中最強大的功能之一，它允許規則對一組匹配的事實進行**聚合計算**，並在底層事實變動時**增量更新**結果。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    累加器工作原理                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   事實流 ──→ [篩選條件] ──→ [累加器] ──→ 聚合結果           │
+│                │              │                            │
+│                ▼              ▼                            │
+│           只匹配符合條件   增量更新（不重新計算全部）          │
+│               的事實                                        │
+│                                                             │
+│   範例：                                                    │
+│   [?total-hp <- (acc/sum :hp) :from [Unit (= team :friendly)]] │
+│                                                             │
+│   當插入/更新/撤回 Unit 時，total-hp 自動更新                │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 4.2.2 內建累加器一覽
+
+| 累加器 | 說明 | 回傳值 | 範例 |
+|--------|------|--------|------|
+| `acc/count` | 計數 | 整數 | `(acc/count)` |
+| `acc/sum` | 加總 | 數值 | `(acc/sum :hp)` |
+| `acc/min` | 最小值 | 數值 | `(acc/min :hp)` |
+| `acc/max` | 最大值 | 數值 | `(acc/max :attack)` |
+| `acc/all` | 收集所有事實 | 集合 | `(acc/all)` |
+| `acc/query` | 執行子查詢 | 查詢結果 | `(acc/query :some-query)` |
+| `acc/distinct` | 去重收集 | 集合 | `(acc/distinct :team)` |
+| `acc/avg` | 平均值（需自定義） | 數值 | 見自定義範例 |
+
+---
+
+## 4.3 內建累加器詳解
+
+### 4.3.1 acc/count — 計數
+
+```clojure
+(ns tutorial.ch04
+  (:require [clara.rules :refer :all]))
+
+(defrecord Unit [id team hp])
+
+;; 規則：統計雙方單位數量
+(defrule count-units-by-team
+  [?friendly-count <- (acc/count) :from [Unit (= team :friendly)]]
+  [?enemy-count <- (acc/count) :from [Unit (= team :enemy)]]
+  (not [UnitCount])
+  =>
+  (insert! (->UnitCount :friendly ?friendly-count))
+  (insert! (->UnitCount :enemy ?enemy-count)))
+
+;; 規則：檢查是否寡不敵眾
+(defrule outnumbered-check
+  [?friendly-count <- (acc/count) :from [Unit (= team :friendly)]]
+  [?enemy-count <- (acc/count) :from [Unit (= team :enemy)]]
+  (>= (* ?friendly-count 2) ?enemy-count)  ;; 敵方數量是友方2倍以上
+  (not [Outnumbered])
+  =>
+  (insert! (->Outnumbered :friendly true)))
+```
+
+### 4.3.2 acc/sum — 加總
+
+```clojure
+;; 規則：計算雙方總生命值
+(defrule sum-hp-by-team
+  [?friendly-hp <- (acc/sum :hp) :from [Unit (= team :friendly)]]
+  [?enemy-hp <- (acc/sum :hp) :from [Unit (= team :enemy)]]
+  =>
+  (println (str "友方總生命: " ?friendly-hp ", 敵方總生命: " ?enemy-hp)))
+
+;; 規則：計算總經驗值（支援條件過濾）
+(defrecord Experience [unit-id amount])
+(defrecord Level [unit-id level])
+
+(defrule sum-experience-for-level-up
+  [Unit (= id ?id)]
+  [?total-exp <- (acc/sum :amount) :from [Experience (= unit-id ?id)]]
+  [Level (= unit-id ?id) (= level ?level)]
+  (>= ?total-exp (* ?level 100))  ;; 每級需要100經驗
+  (not [LevelUpReady (= unit-id ?id)])
+  =>
+  (insert! (->LevelUpReady ?id)))
+```
+
+### 4.3.3 acc/min 與 acc/max
+
+```clojure
+;; 規則：找出生命值最低的單位（治療優先）
+(defrule find-lowest-hp-unit
+  [?min-hp <- (acc/min :hp) :from [Unit (> hp 0)]]  ;; 排除已死亡的
+  [?targets <- (acc/all) :from [Unit (= hp ?min-hp) (> hp 0)]]
+  (not [LowestHpTarget])
+  =>
+  (let [target-id (:id (first ?targets))]
+    (insert! (->LowestHpTarget target-id ?min-hp))))
+
+;; 規則：找出攻擊力最高的單位（威脅評估）
+(defrule find-highest-attack-unit
+  [?max-attack <- (acc/max :attack) :from [Unit (= team :enemy)]]
+  [?threats <- (acc/all) :from [Unit (= team :enemy) (= attack ?max-attack)]]
+  (not [ThreatTarget])
+  =>
+  (let [target-id (:id (first ?threats))]
+    (insert! (->ThreatTarget target-id ?max-attack))))
+
+;; 規則：找出最高等級的指揮官
+(defrecord Commander [unit-id rank])
+
+(defrule find-highest-rank-commander
+  [?max-rank <- (acc/max :rank) :from [Commander]]
+  [?commanders <- (acc/all) :from [Commander (= rank ?max-rank)]]
+  (not [SupremeCommander])
+  =>
+  (let [commander-id (:unit-id (first ?commanders))]
+    (insert! (->SupremeCommander commander-id ?max-rank))))
+```
+
+### 4.3.4 acc/all — 收集所有事實
+
+```clojure
+;; 規則：收集所有敵方單位進行範圍攻擊
+(defrule collect-all-enemies
+  [?enemies <- (acc/all) :from [Unit (= team :enemy) (> hp 0)]]
+  (not [EnemyList])
+  =>
+  (insert! (->EnemyList ?enemies)))
+
+;; 規則：收集所有增益效果進行總和計算
+(defrecord Buff [unit-id type value])
+
+(defrule sum-all-buffs
+  [Unit (= id ?id)]
+  [?buffs <- (acc/all) :from [Buff (= unit-id ?id)]]
+  =>
+  (let [attack-bonus (->> ?buffs
+                          (filter #(= :attack (:type %)))
+                          (map :value)
+                          (reduce + 0))
+        defense-bonus (->> ?buffs
+                           (filter #(= :defense (:type %)))
+                           (map :value)
+                           (reduce + 0))]
+    (insert! (->TotalBuff ?id attack-bonus defense-bonus))))
+
+;; 規則：收集特定類型的單位
+(defrule collect-damage-dealers
+  [?damage-dealers <- (acc/all) :from [Unit (or (= role :warrior) 
+                                                (= role :mage)
+                                                (= role :archer))]]
+  (not [DamageDealerList])
+  =>
+  (insert! (->DamageDealerList ?damage-dealers)))
+```
+
+### 4.3.5 acc/distinct — 去重收集
+
+```clojure
+;; 規則：收集所有不同的隊伍
+(defrule collect-distinct-teams
+  [?teams <- (acc/distinct :team) :from [Unit]]
+  (not [TeamList])
+  =>
+  (insert! (->TeamList ?teams)))
+
+;; 規則：收集所有不同的單位類型
+(defrule collect-distinct-unit-types
+  [?types <- (acc/distinct :unit-type) :from [Unit]]
+  (not [UnitTypeList])
+  =>
+  (println "戰場上的單位類型:" ?types))
+```
+
+---
+
+## 4.4 自定義累加器
+
+### 4.4.1 基本自定義累加器結構
+
+```clojure
+(defn my-accumulator []
+  (let [state (atom nil)]
+    (reify clara.rules.accumulators/Accumulator
+      ;; 添加事實時呼叫
+      (add [this fact]
+        (swap! state update-state-with-add fact)
+        this)
+      
+      ;; 移除事實時呼叫（用於撤回）
+      (remove [this fact]
+        (swap! state update-state-with-remove fact)
+        this)
+      
+      ;; 撤回事實時呼叫（用於更新舊版本）
+      (retract [this fact]
+        (swap! state update-state-with-retract fact)
+        this)
+      
+      ;; 回傳當前聚合值
+      (value [this]
+        @state))))
+```
+
+### 4.4.2 實作平均值累加器
+
+```clojure
+(defn acc-avg [field]
+  (let [sum (atom 0)
+        count (atom 0)]
+    (reify clara.rules.accumulators/Accumulator
+      (add [this fact]
+        (swap! sum + (field fact))
+        (swap! count inc)
+        this)
+      (remove [this fact]
+        (swap! sum - (field fact))
+        (swap! count dec)
+        this)
+      (retract [this fact]
+        (swap! sum - (field fact))
+        (swap! count dec)
+        this)
+      (value [this]
+        (if (zero? @count)
+          0
+          (/ @sum @count))))))
+
+;; 使用自定義平均值累加器
+(defrule calculate-average-hp
+  [?avg-hp <- (acc-avg :hp) :from [Unit (= team :friendly)]]
+  (not [AverageHp])
+  =>
+  (insert! (->AverageHp :friendly ?avg-hp)))
+```
+
+### 4.4.3 實作標準差累加器
+
+```clojure
+(defn acc-std-dev [field]
+  (let [values (atom [])]
+    (reify clara.rules.accumulators/Accumulator
+      (add [this fact]
+        (swap! values conj (field fact))
+        this)
+      (remove [this fact]
+        (swap! values #(remove #{ (field fact) } %))
+        this)
+      (retract [this fact]
+        (swap! values #(remove #{ (field fact) } %))
+        this)
+      (value [this]
+        (let [n (count @values)
+              mean (/ (reduce + @values) n)
+              variance (/ (reduce + (map #(Math/pow (- % mean) 2) @values)) n)]
+          (Math/sqrt variance))))))
+
+;; 使用標準差累加器分析戰力平衡
+(defrule analyze-power-balance
+  [?friendly-attack-std <- (acc-std-dev :attack) :from [Unit (= team :friendly)]]
+  [?enemy-attack-std <- (acc-std-dev :attack) :from [Unit (= team :enemy)]]
+  (not [PowerBalance])
+  =>
+  (insert! (->PowerBalance ?friendly-attack-std ?enemy-attack-std)))
+```
+
+### 4.4.4 實作中位數累加器
+
+```clojure
+(defn acc-median [field]
+  (let [values (atom [])]
+    (reify clara.rules.accumulators/Accumulator
+      (add [this fact]
+        (swap! values #(sort (conj % (field fact))))
+        this)
+      (remove [this fact]
+        (swap! values #(remove #{ (field fact) } %))
+        this)
+      (retract [this fact]
+        (swap! values #(remove #{ (field fact) } %))
+        this)
+      (value [this]
+        (let [n (count @values)
+              mid (int (/ n 2))]
+          (if (odd? n)
+            (nth @values mid)
+            (/ (+ (nth @values (dec mid)) (nth @values mid)) 2)))))))
+
+;; 使用中位數累加器
+(defrule calculate-median-hp
+  [?median-hp <- (acc-median :hp) :from [Unit]]
+  (not [MedianHp])
+  =>
+  (insert! (->MedianHp ?median-hp)))
+```
+
+### 4.4.5 實作加權平均累加器
+
+```clojure
+(defn acc-weighted-avg [value-field weight-field]
+  (let [weighted-sum (atom 0)
+        total-weight (atom 0)]
+    (reify clara.rules.accumulators/Accumulator
+      (add [this fact]
+        (let [value (value-field fact)
+              weight (weight-field fact)]
+          (swap! weighted-sum + (* value weight))
+          (swap! total-weight + weight))
+        this)
+      (remove [this fact]
+        (let [value (value-field fact)
+              weight (weight-field fact)]
+          (swap! weighted-sum - (* value weight))
+          (swap! total-weight - weight))
+        this)
+      (retract [this fact]
+        (let [value (value-field fact)
+              weight (weight-field fact)]
+          (swap! weighted-sum - (* value weight))
+          (swap! total-weight - weight))
+        this)
+      (value [this]
+        (if (zero? @total-weight)
+          0
+          (/ @weighted-sum @total-weight))))))
+
+;; 使用加權平均（例如：按等級加權的平均攻擊力）
+(defrule calculate-weighted-average-attack
+  [?avg-attack <- (acc-weighted-avg :attack :level) :from [Unit (= team :friendly)]]
+  (not [WeightedAverageAttack])
+  =>
+  (insert! (->WeightedAverageAttack ?avg-attack)))
+```
+
+---
+
+## 4.5 條件篩選與轉換
+
+### 4.5.1 在累加器中使用條件
+
+```clojure
+;; 規則：只統計血量 > 50% 的單位
+(defrule count-healthy-units
+  [?healthy-count <- (acc/count) :from [Unit (> hp (* max-hp 0.5))]]
+  =>
+  (println "健康單位數量:" ?healthy-count))
+
+;; 規則：只統計特定等級範圍的單位
+(defrule count-mid-level-units
+  [?mid-level-count <- (acc/count) :from [Unit (>= level 5) (<= level 10)]]
+  =>
+  (println "中階單位數量:" ?mid-level-count))
+
+;; 規則：排除特定狀態的單位
+(defrule count-active-units
+  [?active-count <- (acc/count) :from [Unit (not= status :dead)]]
+  =>
+  (println "活躍單位數量:" ?active-count))
+```
+
+### 4.5.2 多層條件篩選
+
+```clojure
+;; 規則：統計每個隊伍的精英單位數量（等級 > 10）
+(defrule count-elite-units-by-team
+  [?friendly-elite <- (acc/count) :from [Unit (= team :friendly) (> level 10)]]
+  [?enemy-elite <- (acc/count) :from [Unit (= team :enemy) (> level 10)]]
+  (not [EliteCount])
+  =>
+  (insert! (->EliteCount :friendly ?friendly-elite))
+  (insert! (->EliteCount :enemy ?enemy-elite)))
+
+;; 規則：統計不同類型的單位數量
+(defrule count-units-by-type
+  [?warriors <- (acc/count) :from [Unit (= unit-type :warrior)]]
+  [?mages <- (acc/count) :from [Unit (= unit-type :mage)]]
+  [?archers <- (acc/count) :from [Unit (= unit-type :archer)]]
+  =>
+  (println (str "戰士:" ?warriors ", 法師:" ?mages ", 弓手:" ?archers)))
+```
+
+### 4.5.3 使用 :from 進行轉換
+
+```clojure
+;; 規則：收集單位的 ID 列表（而非整個事實）
+(defrule collect-unit-ids
+  [?ids <- (acc/all) :from [Unit (= id ?id)]]
+  (not [UnitIdList])
+  =>
+  (insert! (->UnitIdList ?ids)))
+
+;; 規則：收集單位的名字列表
+(defrule collect-unit-names
+  [?names <- (acc/all) :from [Unit (= name ?name)]]
+  (not [UnitNameList])
+  =>
+  (insert! (->UnitNameList ?names)))
+```
+
+---
+
+## 4.6 多累加器組合
+
+### 4.6.1 同時使用多個累加器
+
+```clojure
+;; 規則：同時計算多個統計指標
+(defrule comprehensive-unit-stats
+  [?count <- (acc/count) :from [Unit (= team :friendly)]]
+  [?total-hp <- (acc/sum :hp) :from [Unit (= team :friendly)]]
+  [?min-hp <- (acc/min :hp) :from [Unit (= team :friendly)]]
+  [?max-hp <- (acc/max :hp) :from [Unit (= team :friendly)]]
+  [?avg-hp <- (acc-avg :hp) :from [Unit (= team :friendly)]]
+  (not [TeamStats])
+  =>
+  (insert! (->TeamStats :friendly 
+                        ?count 
+                        ?total-hp 
+                        ?min-hp 
+                        ?max-hp 
+                        ?avg-hp)))
+```
+
+### 4.6.2 累加器之間的依賴
+
+```clojure
+;; 規則：先收集所有單位，再計算進階統計
+(defrule advanced-statistics
+  [?units <- (acc/all) :from [Unit (= team :friendly)]]
+  (not [AdvancedStats])
+  =>
+  (let [count (count ?units)
+        total-hp (reduce + (map :hp ?units))
+        avg-hp (/ total-hp count)
+        hp-variance (reduce + (map #(Math/pow (- (:hp %) avg-hp) 2) ?units))
+        hp-std-dev (Math/sqrt (/ hp-variance count))]
+    (insert! (->AdvancedStats count total-hp avg-hp hp-std-dev))))
+```
+
+---
+
+## 4.7 完整範例：戰場統計系統
+
+### 4.7.1 事實定義
+
+```clojure
+(ns tutorial.ch04
+  (:require [clara.rules :refer :all]))
+
+;; 單位
+(defrecord Unit [id name team unit-type hp max-hp attack defense level x y])
+
+;; 戰鬥事件
+(defrecord DamageEvent [source-id target-id damage])
+(defrecord KillEvent [killer-id victim-id])
+
+;; 統計結果
+(defrecord TeamStats [team unit-count total-hp avg-hp total-attack avg-attack])
+(defrecord ThreatAssessment [most-threatening-id threat-score])
+(defrecord BattleReport [duration total-damage total-kills winning-team])
+(defrecord PerformanceMetric [unit-id damage-dealt damage-taken kills deaths])
+```
+
+### 4.7.2 規則定義
+
+```clojure
+;; 規則1：基礎團隊統計
+(defrule basic-team-stats
+  [?count <- (acc/count) :from [Unit (= team ?team)]]
+  [?total-hp <- (acc/sum :hp) :from [Unit (= team ?team)]]
+  [?total-attack <- (acc/sum :attack) :from [Unit (= team ?team)]]
+  [?units <- (acc/all) :from [Unit (= team ?team)]]
+  (not [TeamStats (= team ?team)])
+  =>
+  (let [avg-hp (if (> ?count 0) (/ ?total-hp ?count) 0)
+        avg-attack (if (> ?count 0) (/ ?total-attack ?count) 0)]
+    (insert! (->TeamStats ?team ?count ?total-hp avg-hp ?total-attack avg-attack))))
+
+;; 規則2：威脅評估（找出攻擊力最高的敵方單位）
+(defrule threat-assessment
+  [?max-attack <- (acc/max :attack) :from [Unit (= team :enemy)]]
+  [?threats <- (acc/all) :from [Unit (= team :enemy) (= attack ?max-attack)]]
+  (not [ThreatAssessment])
+  =>
+  (let [most-threatening-id (:id (first ?threats))
+        threat-score ?max-attack]
+    (insert! (->ThreatAssessment most-threatening-id threat-score))))
+
+;; 規則3：個人戰績統計
+(defrule individual-performance
+  [Unit (= id ?id)]
+  [?damage-dealt <- (acc/sum :damage) :from [DamageEvent (= source-id ?id)]]
+  [?damage-taken <- (acc/sum :damage) :from [DamageEvent (= target-id ?id)]]
+  [?kills <- (acc/count) :from [KillEvent (= killer-id ?id)]]
+  [?deaths <- (acc/count) :from [KillEvent (= victim-id ?id)]]
+  (not [PerformanceMetric (= unit-id ?id)])
+  =>
+  (insert! (->PerformanceMetric ?id 
+                                ?damage-dealt 
+                                ?damage-taken 
+                                ?kills 
+                                ?deaths)))
+
+;; 規則4：戰力平衡分析
+(defrule power-balance-analysis
+  [?friendly-stats <- (acc/all) :from [TeamStats (= team :friendly)]]
+  [?enemy-stats <- (acc/all) :from [TeamStats (= team :enemy)]]
+  (not [PowerBalance])
+  =>
+  (let [friendly-power (->> ?friendly-stats first :total-attack)
+        enemy-power (->> ?enemy-stats first :total-attack)
+        power-ratio (if (> enemy-power 0) 
+                      (/ friendly-power enemy-power) 
+                      1)]
+    (insert! (->PowerBalance friendly-power enemy-power power-ratio))))
+
+;; 規則5：戰鬥報告生成
+(defrule generate-battle-report
+  [?total-damage <- (acc/sum :damage) :from [DamageEvent]]
+  [?total-kills <- (acc/count) :from [KillEvent]]
+  [?friendly-stats <- (acc/all) :from [TeamStats (= team :friendly)]]
+  [?enemy-stats <- (acc/all) :from [TeamStats (= team :enemy)]]
+  (not [BattleReport])
+  =>
+  (let [friendly-count (->> ?friendly-stats first :unit-count)
+        enemy-count (->> ?enemy-stats first :unit-count)
+        winning-team (cond
+                       (zero? enemy-count) :friendly
+                       (zero? friendly-count) :enemy
+                       :else :ongoing)]
+    (insert! (->BattleReport 0 ?total-damage ?total-kills winning-team))))
+```
+
+### 4.7.3 執行範例
+
+```clojure
+(defn simulate-battle-statistics []
+  (let [session (-> (mk-session 'tutorial.ch04)
+                    (insert (->Unit "u1" "戰士" :friendly :warrior 100 100 30 20 5 0 0))
+                    (insert (->Unit "u2" "法師" :friendly :mage 80 80 40 10 6 1 0))
+                    (insert (->Unit "u3" "牧師" :friendly :cleric 90 90 15 25 4 2 0))
+                    (insert (->Unit "e1" "獸人" :enemy :warrior 120 120 35 15 5 5 0))
+                    (insert (->Unit "e2" "哥布林" :enemy :archer 60 60 25 10 3 6 0))
+                    (insert (->DamageEvent "u1" "e1" 25))
+                    (insert (->DamageEvent "u1" "e1" 30))
+                    (insert (->DamageEvent "e1" "u1" 40))
+                    (insert (->KillEvent "u1" "e2"))
+                    (fire-rules))]
+    
+    (println "=== 戰場統計報告 ===")
+    (println "團隊統計:" (query session TeamStats))
+    (println "威脅評估:" (query session ThreatAssessment))
+    (println "個人戰績:" (query session PerformanceMetric))
+    (println "戰力平衡:" (query session PowerBalance))
+    (println "戰鬥報告:" (query session BattleReport))))
+```
+
+---
+
+## 4.8 效能考量
+
+### 4.8.1 累加器效能比較
+
+| 累加器 | 時間複雜度 | 空間複雜度 | 適用場景 |
+|--------|-----------|-----------|----------|
+| `acc/count` | O(1) | O(1) | 簡單計數 |
+| `acc/sum` | O(1) | O(1) | 數值加總 |
+| `acc/min`/`acc/max` | O(1) | O(1) | 極值查找 |
+| `acc/all` | O(n) | O(n) | 需要完整列表 |
+| 自定義累加器 | 依實作而定 | 依實作而定 | 特殊需求 |
+
+### 4.8.2 優化技巧
+
+```clojure
+;; ❌ 效率差：重複計算相同聚合
+(defrule inefficient-rule
+  [?count <- (acc/count) :from [Unit]]
+  [?total-hp <- (acc/sum :hp) :from [Unit]]
+  [?avg-hp <- (acc-avg :hp) :from [Unit]]
+  =>
+  ;; 三個累加器各自遍歷所有 Unit
+  )
+
+;; ✅ 效率好：一次收集所有資料再計算
+(defrule efficient-rule
+  [?units <- (acc/all) :from [Unit]]
+  =>
+  (let [count (count ?units)
+        total-hp (reduce + (map :hp ?units))
+        avg-hp (/ total-hp count)]
+    ;; 一次遍歷完成所有計算
+    ))
+```
+
+### 4.8.3 累加器與事實索引
+
+```clojure
+;; 使用索引加速查詢
+(defrecord Unit [id team hp level])
+
+;; 為常用查詢欄位建立索引
+;; Clara Rules 會自動為記錄的欄位建立索引
+
+;; 高效查詢：使用索引欄位
+(defrule efficient-query
+  [?friendly-units <- (acc/all) :from [Unit (= team :friendly)]]  ;; team 有索引
+  =>
+  )
+
+;; 低效查詢：使用非索引欄位進行複雜計算
+(defrule inefficient-query
+  [?units <- (acc/all) :from [Unit (> hp (* level 10))]]  ;; 需要計算
+  =>
+  )
+```
+
+---
+
+## 4.9 進階練習
+
+### 練習1：自定義百分位數累加器
+
+實作一個可以計算任意百分位數的累加器：
+
+- `acc-percentile` 接受一個百分位參數（如 0.5 表示中位數，0.9 表示第 90 百分位）
+- 支援增量更新
+- 用於分析傷害分佈、生命值分佈等
+
+### 練習2：滑動窗口累加器
+
+實作一個時間窗口累加器：
+
+- `acc-sliding-window` 接受窗口大小（如 5 秒）
+- 只統計窗口內的事件
+- 用於即時 DPS 計算、短期趨勢分析
+
+### 練習3：多維度分組累加器
+
+實作一個支援多維度分組的累加器：
+
+- 同時按 `team` 和 `unit-type` 分組
+- 計算每個組的數量、平均攻擊力等
+- 輸出分組統計結果
+
+---
+
+## 4.10 小結
+
+本章涵蓋了累加器的進階用法：
+
+| 重點 | 說明 |
+|------|------|
+| **內建累加器** | `acc/count`、`acc/sum`、`acc/min`、`acc/max`、`acc/all`、`acc/distinct` |
+| **自定義累加器** | 實作 `add`、`remove`、`retract`、`value` 方法 |
+| **條件篩選** | 在 `:from` 中使用條件約束 |
+| **多累加器組合** | 同時使用多個累加器或依賴關係 |
+| **效能優化** | 避免重複遍歷，善用索引 |
+
+下一步，我們將在第5章學習**鏈結串列（Linked List）**的實作與推論。
+
+---
+
+是否需要我繼續撰寫**第5章：鏈結串列**？
