@@ -2221,3 +2221,600 @@ Clara Rules 的規則執行是**非確定性**的，不保證特定順序：
 ---
 
 是否需要我繼續撰寫**第5章：鏈結串列**？
+# 第5章：鏈結串列（Linked List）
+
+## 5.1 學習目標
+
+完成本章後，你將能夠：
+
+- 理解如何在規則引擎中表示鏈結串列結構
+- 實現串列的遍歷、插入、刪除操作
+- 使用規則推論串列的屬性（長度、環路檢測等）
+- 掌握串列結構在遊戲邏輯中的應用（如連擊、任務鏈）
+- 理解鏈結串列與其他結構的組合使用
+
+---
+
+## 5.2 核心概念
+
+### 5.2.1 為什麼需要鏈結串列？
+
+在規則引擎中，傳統的序列（如 Clojure vector）是**靜態**的，修改後需要重新插入整個序列。鏈結串列允許我們：
+
+- **增量修改**：只修改受影響的節點
+- **反應式推論**：當節點變化時自動更新關聯屬性
+- **動態結構**：支援運行時的插入、刪除、重排
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    鏈結串列結構                              │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   Node A ──next──→ Node B ──next──→ Node C ──next──→ nil   │
+│     ↑                                                        │
+│     │                                                        │
+│   head                                                       │
+│                                                             │
+│   每個節點包含：                                             │
+│   - id: 節點唯一標識                                         │
+│   - next-id: 下一個節點的 id                                 │
+│   - data: 節點承載的資料                                     │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 5.2.2 鏈結串列的表達方式
+
+```clojure
+;; 節點事實
+(defrecord ListNode [id next-id data])
+
+;; 串列頭部標記
+(defrecord ListHead [id first-node-id])
+
+;; 串列尾部標記（可選）
+(defrecord ListTail [id last-node-id])
+```
+
+---
+
+## 5.3 基礎鏈結串列操作
+
+### 5.3.1 事實定義
+
+```clojure
+(ns tutorial.ch05
+  (:require [clara.rules :refer :all]))
+
+;; 鏈結串列節點
+(defrecord ListNode [id next-id value])
+
+;; 串列頭部
+(defrecord LinkedList [id head-id])
+
+;; 輔助：用於遍歷的中間結果
+(defrecord TraversalState [list-id current-node-id position])
+(defrecord ListLength [list-id length])
+(defrecord NodePosition [list-id node-id position])
+```
+
+### 5.3.2 遍歷串列
+
+```clojure
+;; 規則1：開始遍歷（從頭部開始）
+(defrule start-traversal
+  [LinkedList (= id ?list-id) (= head-id ?head-id)]
+  (not [TraversalState (= list-id ?list-id)])
+  =>
+  (insert! (->TraversalState ?list-id ?head-id 0)))
+
+;; 規則2：遍歷下一個節點
+(defrule traverse-next
+  [TraversalState (= list-id ?list-id) 
+                  (= current-node-id ?current-id)
+                  (= position ?pos)]
+  [ListNode (= id ?current-id) (= next-id ?next-id) (not= ?next-id nil)]
+  (not [TraversalState (= list-id ?list-id) (= current-node-id ?next-id)])
+  =>
+  (insert! (->TraversalState ?list-id ?next-id (inc ?pos))))
+
+;; 規則3：記錄節點位置
+(defrule record-node-position
+  [TraversalState (= list-id ?list-id) 
+                  (= current-node-id ?node-id)
+                  (= position ?pos)]
+  (not [NodePosition (= list-id ?list-id) (= node-id ?node-id)])
+  =>
+  (insert! (->NodePosition ?list-id ?node-id ?pos)))
+
+;; 規則4：計算串列長度（遍歷到尾部）
+(defrule calculate-length
+  [TraversalState (= list-id ?list-id) 
+                  (= current-node-id ?node-id)
+                  (= position ?pos)]
+  [ListNode (= id ?node-id) (= next-id nil)]
+  (not [ListLength (= list-id ?list-id)])
+  =>
+  (insert! (->ListLength ?list-id (inc ?pos))))
+```
+
+### 5.3.3 完整遍歷範例
+
+```clojure
+(defn demonstrate-list-traversal []
+  ;; 建立串列: A -> B -> C
+  (let [session (-> (mk-session 'tutorial.ch05)
+                    (insert (->ListNode "A" "B" {:name "節點A" :value 10}))
+                    (insert (->ListNode "B" "C" {:name "節點B" :value 20}))
+                    (insert (->ListNode "C" nil {:name "節點C" :value 30}))
+                    (insert (->LinkedList "list-1" "A"))
+                    (fire-rules))]
+    
+    (println "=== 遍歷結果 ===")
+    (println "節點位置:" (query session NodePosition))
+    (println "串列長度:" (query session ListLength))))
+```
+
+---
+
+## 5.4 進階串列操作
+
+### 5.4.1 在特定位置插入節點
+
+```clojure
+;; 插入請求事實
+(defrecord InsertRequest [list-id after-node-id new-node-id new-node-value])
+
+;; 規則：在指定節點後插入新節點
+(defrule insert-after-node
+  [InsertRequest (= list-id ?list-id) 
+                  (= after-node-id ?after-id)
+                  (= new-node-id ?new-id)
+                  (= new-node-value ?value)]
+  [ListNode (= id ?after-id) (= next-id ?old-next) :as ?after-node]
+  (not [ListNode (= id ?new-id)])  ;; 確保新節點不存在
+  =>
+  ;; 1. 更新原節點的 next-id 指向新節點
+  (update! ?after-node assoc :next-id ?new-id)
+  ;; 2. 插入新節點，next-id 指向原來的下一個節點
+  (insert! (->ListNode ?new-id ?old-next ?value)))
+
+;; 規則：在串列頭部插入
+(defrule insert-at-head
+  [InsertRequest (= list-id ?list-id) 
+                  (= after-node-id :head)  ;; 特殊標記表示頭部插入
+                  (= new-node-id ?new-id)
+                  (= new-node-value ?value)]
+  [LinkedList (= id ?list-id) (= head-id ?old-head) :as ?list]
+  (not [ListNode (= id ?new-id)])
+  =>
+  (update! ?list assoc :head-id ?new-id)
+  (insert! (->ListNode ?new-id ?old-head ?value)))
+```
+
+### 5.4.2 刪除節點
+
+```clojure
+;; 刪除請求事實
+(defrecord DeleteRequest [list-id node-id])
+
+;; 規則：刪除節點（處理頭部刪除）
+(defrule delete-head-node
+  [DeleteRequest (= list-id ?list-id) (= node-id ?node-id)]
+  [LinkedList (= id ?list-id) (= head-id ?node-id) :as ?list]
+  [ListNode (= id ?node-id) (= next-id ?next-id)]
+  =>
+  (update! ?list assoc :head-id ?next-id)
+  (retract! ?node))
+
+;; 規則：刪除節點（處理非頭部刪除）
+(defrule delete-node
+  [DeleteRequest (= list-id ?list-id) (= node-id ?node-id)]
+  [ListNode (= id ?prev-id) (= next-id ?node-id) :as ?prev-node]
+  [ListNode (= id ?node-id) (= next-id ?next-id) :as ?target-node]
+  (not [LinkedList (= head-id ?node-id)])  ;; 不是頭部
+  =>
+  (update! ?prev-node assoc :next-id ?next-id)
+  (retract! ?target-node))
+```
+
+### 5.4.3 串列反轉
+
+```clojure
+;; 反轉請求
+(defrecord ReverseList [list-id])
+
+;; 輔助：反轉過程中的狀態
+(defrecord ReverseState [list-id current-node-id prev-node-id])
+
+;; 規則：開始反轉
+(defrule start-reverse
+  [ReverseList (= list-id ?list-id)]
+  [LinkedList (= id ?list-id) (= head-id ?head-id)]
+  (not [ReverseState (= list-id ?list-id)])
+  =>
+  (insert! (->ReverseState ?list-id ?head-id nil)))
+
+;; 規則：反轉節點的 next 指針
+(defrule reverse-node
+  [ReverseState (= list-id ?list-id) 
+                 (= current-node-id ?current)
+                 (= prev-node-id ?prev)]
+  [ListNode (= id ?current) (= next-id ?original-next) :as ?node]
+  =>
+  (update! ?node assoc :next-id ?prev)
+  (if (nil? ?original-next)
+    ;; 到達原尾部，更新頭部
+    (do (update! (first (query session LinkedList #(-> % :id (= ?list-id)))) 
+                 assoc :head-id ?current)
+        (retract! (first (query session ReverseState #(-> % :list-id (= ?list-id))))))
+    ;; 繼續處理下一個節點
+    (insert! (->ReverseState ?list-id ?original-next ?current))))
+```
+
+---
+
+## 5.5 串列屬性推論
+
+### 5.5.1 計算串列總和
+
+```clojure
+;; 規則：計算節點值總和
+(defrule calculate-list-sum
+  [LinkedList (= id ?list-id) (= head-id ?head-id)]
+  [?sum <- (acc/sum :value) :from [ListNode (->> (collect-nodes ?list-id) (contains? ?node-id))]]
+  (not [ListSum (= list-id ?list-id)])
+  =>
+  (insert! (->ListSum ?list-id ?sum)))
+
+;; 輔助函數：收集串列中所有節點（使用累加器）
+(defrule collect-all-nodes
+  [LinkedList (= id ?list-id) (= head-id ?head-id)]
+  [?nodes <- (acc/all) :from [ListNode (is-in-list? ?list-id node-id)]]
+  (not [AllNodes (= list-id ?list-id)])
+  =>
+  (insert! (->AllNodes ?list-id ?nodes)))
+
+;; 輔助函數：判斷節點是否屬於某個串列
+(defn is-in-list? [list-id node-id]
+  ;; 實現略，需要遍歷或使用位置記錄
+  )
+```
+
+### 5.5.2 環路檢測
+
+```clojure
+;; 環路檢測狀態
+(defrecord CycleDetectionState [list-id slow-node-id fast-node-id])
+
+;; 規則：開始環路檢測（Floyd 判圈算法）
+(defrule start-cycle-detection
+  [LinkedList (= id ?list-id) (= head-id ?head-id)]
+  (not [CycleDetectionState (= list-id ?list-id)])
+  (not [HasCycle (= list-id ?list-id)])
+  =>
+  (insert! (->CycleDetectionState ?list-id ?head-id ?head-id)))
+
+;; 規則：移動快慢指針
+(defrule move-pointers
+  [CycleDetectionState (= list-id ?list-id) 
+                        (= slow-node-id ?slow)
+                        (= fast-node-id ?fast)]
+  [ListNode (= id ?slow) (= next-id ?slow-next)]
+  [ListNode (= id ?fast) (= next-id ?fast-next1)]
+  [ListNode (= id ?fast-next1) (= next-id ?fast-next2)]
+  (not (and (= ?slow-next ?fast-next2) (not (nil? ?fast-next2))))  ;; 未相遇
+  =>
+  (insert! (->CycleDetectionState ?list-id ?slow-next ?fast-next2)))
+
+;; 規則：檢測到環路
+(defrule cycle-detected
+  [CycleDetectionState (= list-id ?list-id) 
+                        (= slow-node-id ?slow)
+                        (= fast-node-id ?fast)]
+  [ListNode (= id ?slow) (= next-id ?slow-next)]
+  [ListNode (= id ?fast) (= next-id ?fast-next)]
+  (= ?slow-next ?fast)  ;; 快慢指針相遇
+  (not [HasCycle (= list-id ?list-id)])
+  =>
+  (insert! (->HasCycle ?list-id true))
+  (retract! (first (query session CycleDetectionState #(-> % :list-id (= ?list-id))))))
+```
+
+---
+
+## 5.6 完整範例：連擊系統
+
+### 5.6.1 場景說明
+
+實現一個格鬥遊戲的連擊系統：
+- 玩家可以執行輕攻擊、重攻擊、特殊技
+- 特定順序的攻擊組合觸發連擊技
+- 連擊有時間限制（3秒內未輸入則重置）
+- 連擊計數器顯示當前連擊數
+
+### 5.6.2 事實定義
+
+```clojure
+(ns tutorial.ch05.combo-system
+  (:require [clara.rules :refer :all]))
+
+;; 攻擊事件
+(defrecord AttackInput [player-id attack-type timestamp])
+
+;; 連擊鏈節點
+(defrecord ComboNode [id next-id attack-type combo-name damage])
+
+;; 當前連擊狀態
+(defrecord CurrentCombo [player-id current-node-id combo-count last-attack-time])
+
+;; 連擊結果
+(defrecord ComboExecuted [player-id combo-name damage timestamp])
+
+;; 連擊重置
+(defrecord ComboReset [player-id reason])
+
+;; 預定義連擊鏈
+(defrecord ComboChain [id head-id name])
+```
+
+### 5.6.3 連擊鏈定義
+
+```clojure
+;; 建立連擊鏈：輕攻擊 → 輕攻擊 → 重攻擊 → 特殊技
+(def combo-chains
+  [(->ComboChain "chain-1" "L1" "三連擊")
+   (->ComboNode "L1" "L2" :light nil 10)
+   (->ComboNode "L2" "H1" :light nil 15)
+   (->ComboNode "H1" "S1" :heavy nil 25)
+   (->ComboNode "S1" nil :special "真·三連擊" 50)])
+```
+
+### 5.6.4 規則定義
+
+```clojure
+;; 規則1：開始新連擊（第一次攻擊）
+(defrule start-new-combo
+  [AttackInput (= player-id ?player-id) (= attack-type ?type) (= timestamp ?ts)]
+  (not [CurrentCombo (= player-id ?player-id)])
+  [ComboChain (= id ?chain-id) (= head-id ?head-id)]
+  [ComboNode (= id ?head-id) (= attack-type ?type) :as ?first-node]
+  =>
+  (insert! (->CurrentCombo ?player-id ?head-id 1 ?ts)))
+
+;; 規則2：延續連擊（匹配下一個攻擊）
+(defrule continue-combo
+  [AttackInput (= player-id ?player-id) (= attack-type ?type) (= timestamp ?ts)]
+  [CurrentCombo (= player-id ?player-id) 
+                (= current-node-id ?current-id)
+                (= combo-count ?count)
+                (= last-attack-time ?last-ts)]
+  (< (- ?ts ?last-ts) 3000)  ;; 3秒內
+  [ComboNode (= id ?current-id) (= next-id ?next-id) (not= ?next-id nil)]
+  [ComboNode (= id ?next-id) (= attack-type ?type) :as ?next-node]
+  =>
+  (update! (first (query session CurrentCombo #(-> % :player-id (= ?player-id))))
+           assoc 
+           :current-node-id ?next-id
+           :combo-count (inc ?count)
+           :last-attack-time ?ts))
+
+;; 規則3：完成連擊（到達鏈尾）
+(defrule complete-combo
+  [AttackInput (= player-id ?player-id) (= attack-type ?type) (= timestamp ?ts)]
+  [CurrentCombo (= player-id ?player-id) 
+                (= current-node-id ?current-id)
+                (= combo-count ?count)
+                (= last-attack-time ?last-ts)]
+  (< (- ?ts ?last-ts) 3000)
+  [ComboNode (= id ?current-id) (= next-id nil) (= combo-name ?combo-name) (= damage ?damage)]
+  (= attack-type ?type)  ;; 匹配最後一擊的類型
+  =>
+  (insert! (->ComboExecuted ?player-id ?combo-name ?damage ?ts))
+  (retract! (first (query session CurrentCombo #(-> % :player-id (= ?player-id))))))
+
+;; 規則4：連擊超時重置
+(defrule combo-timeout
+  [CurrentCombo (= player-id ?player-id) (= last-attack-time ?last-ts)]
+  [AttackInput (= player-id ?player-id) (= timestamp ?ts)]
+  (>= (- ?ts ?last-ts) 3000)
+  =>
+  (insert! (->ComboReset ?player-id :timeout))
+  (retract! (first (query session CurrentCombo #(-> % :player-id (= ?player-id))))))
+
+;; 規則5：錯誤輸入重置
+(defrule wrong-input-reset
+  [AttackInput (= player-id ?player-id) (= attack-type ?type) (= timestamp ?ts)]
+  [CurrentCombo (= player-id ?player-id) (= current-node-id ?current-id)]
+  [ComboNode (= id ?current-id) (= next-id ?next-id)]
+  [ComboNode (= id ?next-id) (= attack-type ?expected-type) (not= ?type ?expected-type)]
+  =>
+  (insert! (->ComboReset ?player-id :wrong-input))
+  (retract! (first (query session CurrentCombo #(-> % :player-id (= ?player-id))))))
+```
+
+### 5.6.5 執行範例
+
+```clojure
+(defn simulate-combo-system []
+  (let [session (-> (mk-session 'tutorial.ch05.combo-system)
+                    (insert-all combo-chains)
+                    (insert (->AttackInput "player-1" :light 1000))
+                    (insert (->AttackInput "player-1" :light 1200))
+                    (insert (->AttackInput "player-1" :heavy 1400))
+                    (insert (->AttackInput "player-1" :special 1600))
+                    (fire-rules))]
+    
+    (println "=== 連擊系統執行結果 ===")
+    (println "執行的連擊:" (query session ComboExecuted))
+    (println "重置事件:" (query session ComboReset))
+    (println "當前連擊狀態:" (query session CurrentCombo))))
+```
+
+---
+
+## 5.7 應用場景
+
+### 5.7.1 任務鏈系統
+
+```clojure
+;; 任務節點
+(defrecord QuestNode [id next-id quest-name requirements rewards])
+
+;; 玩家進度
+(defrecord PlayerQuestProgress [player-id current-quest-id completed-quests])
+
+;; 規則：完成任務後自動解鎖下一個
+(defrule complete-quest-unlock-next
+  [QuestComplete (= player-id ?player-id) (= quest-id ?quest-id)]
+  [PlayerQuestProgress (= player-id ?player-id) (= current-quest-id ?quest-id)]
+  [QuestNode (= id ?quest-id) (= next-id ?next-id)]
+  =>
+  (update! (first (query session PlayerQuestProgress #(-> % :player-id (= ?player-id))))
+           assoc 
+           :current-quest-id ?next-id
+           :completed-quests (conj completed-quests ?quest-id)))
+```
+
+### 5.7.2 技能樹系統
+
+```clojure
+;; 技能節點
+(defrecord SkillNode [id next-id skill-name required-level required-skill])
+
+;; 玩家技能狀態
+(defrecord PlayerSkills [player-id learned-skills])
+
+;; 規則：學習前置技能後解鎖新技能
+(defrule unlock-skill
+  [PlayerSkills (= player-id ?player-id) (= learned-skills ?learned)]
+  [SkillNode (= id ?skill-id) (= required-skill ?required)]
+  (contains? ?learned ?required)
+  (not [UnlockedSkill (= player-id ?player-id) (= skill-id ?skill-id)])
+  =>
+  (insert! (->UnlockedSkill ?player-id ?skill-id)))
+```
+
+### 5.7.3 對話樹系統
+
+```clojure
+;; 對話節點
+(defrecord DialogNode [id next-id speaker text options])
+
+;; 對話狀態
+(defrecord DialogState [player-id current-node-id history])
+
+;; 規則：根據玩家選擇切換對話節點
+(defrule handle-dialog-choice
+  [DialogChoice (= player-id ?player-id) (= choice ?choice)]
+  [DialogState (= player-id ?player-id) (= current-node-id ?node-id)]
+  [DialogNode (= id ?node-id) (= next-id ?next-id-map)]
+  =>
+  (let [next-id (get ?next-id-map ?choice)]
+    (update! (first (query session DialogState #(-> % :player-id (= ?player-id))))
+             assoc 
+             :current-node-id next-id
+             :history (conj history ?node-id))))
+```
+
+---
+
+## 5.8 效能考量與最佳實踐
+
+### 5.8.1 避免長鏈遞迴
+
+```clojure
+;; ❌ 避免：深度遞迴遍歷
+(defrule recursive-traverse
+  [TraverseState (= current-id ?id)]
+  [ListNode (= id ?id) (= next-id ?next)]
+  =>
+  (insert! (->TraverseState ?next)))  ;; 可能導致大量規則觸發
+
+;; ✅ 推薦：使用累加器一次性收集
+(defrule efficient-traverse
+  [LinkedList (= id ?list-id) (= head-id ?head)]
+  [?nodes <- (acc/all) :from [ListNode (in-list? ?list-id node-id)]]
+  =>
+  (process-nodes ?nodes))
+```
+
+### 5.8.2 使用索引加速查詢
+
+```clojure
+;; 為常用查詢建立輔助事實
+(defrule index-nodes-by-list
+  [ListNode (= id ?node-id) :as ?node]
+  (not [NodeInList (= list-id ?list-id) (= node-id ?node-id)])
+  =>
+  ;; 預先計算節點所屬串列，避免每次遍歷
+  (insert! (->NodeInList (find-list-id ?node-id) ?node-id)))
+```
+
+### 5.8.3 批量操作優化
+
+```clojure
+;; ❌ 避免：逐個插入節點
+(doseq [node new-nodes]
+  (insert node))
+
+;; ✅ 推薦：批量插入
+(insert-all new-nodes)
+```
+
+---
+
+## 5.9 進階練習
+
+### 練習1：雙向鏈結串列
+
+擴展現有實作，支援雙向鏈結串列：
+
+- 節點增加 `prev-id` 欄位
+- 實作向前遍歷
+- 實作從任意位置高效刪除
+
+### 練習2：跳躍串列（Skip List）
+
+實作一個跳躍串列結構：
+
+- 節點有多層 next 指針
+- 實作 O(log n) 的查找
+- 用於排行榜系統
+
+### 練習3：循環鏈結串列
+
+實作循環鏈結串列（最後一個節點指向頭部）：
+
+- 修改節點結構支援循環
+- 實現環路檢測（已有）
+- 實現約瑟夫問題（Josephus Problem）的規則解法
+
+### 練習4：LRU 快取
+
+使用鏈結串列實現 LRU 快取：
+
+- 雙向鏈結串列維護訪問順序
+- HashMap 記錄節點位置
+- 規則：訪問節點時移動到頭部
+- 規則：快取滿時移除尾部節點
+
+---
+
+## 5.10 小結
+
+本章涵蓋了鏈結串列在規則引擎中的完整實作：
+
+| 重點 | 說明 |
+|------|------|
+| **結構表示** | 使用 `ListNode` 和 `LinkedList` 事實 |
+| **基本操作** | 遍歷、插入、刪除、反轉 |
+| **屬性推論** | 長度、總和、環路檢測 |
+| **應用場景** | 連擊系統、任務鏈、技能樹、對話樹 |
+| **效能優化** | 避免深度遞迴、使用索引、批量操作 |
+
+鏈結串列是其他複雜結構的基礎。掌握後，我們將在第6章學習**時序事件序列**，處理基於時間的事件鏈。
+
+---
+
+是否需要我繼續撰寫**第6章：時序事件序列**？
