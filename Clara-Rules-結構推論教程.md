@@ -2818,3 +2818,611 @@ Clara Rules 的規則執行是**非確定性**的，不保證特定順序：
 ---
 
 是否需要我繼續撰寫**第6章：時序事件序列**？
+
+# 第6章：時序事件序列（Temporal Sequence）
+
+## 6.1 學習目標
+
+完成本章後，你將能夠到：
+
+- 理解在規則引擎中表示和處理時間的概念
+- 實現事件序列的順序匹配
+- 實作時間窗口內的模式檢測
+- 掌握連擊系統、行為識別等時序應用
+- 處理時間相關的常見陷阱
+
+---
+
+## 6.2 核心概念
+
+### 6.2.1 什麼是時序事件序列？
+
+時序事件序列（Temporal Sequence）是指**隨著時間推移發生的事件流**，規則引擎需要識別這些事件之間的**順序關係**和**時間約束**。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    時序事件序列                              │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   時間軸 ──────────────────────────────────────────────►    │
+│          │         │         │         │                  │
+│          ▼         ▼         ▼         ▼                  │
+│       事件A     事件B     事件C     事件D                   │
+│       (t=0)    (t=100)   (t=250)   (t=300)                │
+│                                                             │
+│   模式檢測：                                                │
+│   - 順序模式：A → B → C                                    │
+│   - 時間窗口：B 和 C 之間 < 200ms                          │
+│   - 重複模式：A 出現 3 次                                  │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 6.2.2 時序模式類型
+
+| 模式類型 | 說明 | 範例 |
+|----------|------|------|
+| **嚴格順序** | A 必須在 B 之前 | 登入 → 購買 |
+| **時間窗口** | 事件在指定時間內發生 | 3秒內完成連擊 |
+| **重複模式** | 相同事件重複 N 次 | 輕攻擊 × 3 |
+| **缺失檢測** | 某事件未發生 | 10秒未收到心跳 |
+| **複合模式** | 多種模式組合 | (A→B) 且 C 在 5秒內 |
+
+---
+
+## 6.3 基礎時序表示
+
+### 6.3.1 帶時間戳的事實
+
+```clojure
+(ns tutorial.ch06
+  (:require [clara.rules :refer :all]))
+
+;; 基礎事件
+(defrecord Event [id type timestamp data])
+
+;; 帶時間戳的遊戲事件
+(defrecord GameEvent [player-id event-type timestamp value])
+
+;; 時序狀態記錄
+(defrecord TemporalState [player-id last-event-type last-timestamp event-count])
+
+;; 檢測到的模式
+(defrecord PatternDetected [player-id pattern-name start-time end-time])
+```
+
+### 6.3.2 簡單順序檢測
+
+```clojure
+;; 規則：檢測 A → B 順序
+(defrule detect-a-then-b
+  [GameEvent (= player-id ?player-id) (= event-type :event-a) (= timestamp ?t1)]
+  [GameEvent (= player-id ?player-id) (= event-type :event-b) (= timestamp ?t2)
+   (> ?t2 ?t1)]  ;; B 在 A 之後
+  (not [PatternDetected (= player-id ?player-id) (= pattern-name "A→B")])
+  =>
+  (insert! (->PatternDetected ?player-id "A→B" ?t1 ?t2)))
+
+;; 規則：檢測連續的相同事件
+(defrule detect-consecutive-same-event
+  [GameEvent (= player-id ?player-id) (= event-type ?type) (= timestamp ?t1)]
+  [GameEvent (= player-id ?player-id) (= event-type ?type) (= timestamp ?t2)
+   (> ?t2 ?t1)]
+  (not [GameEvent (= player-id ?player-id) (= event-type ?type) 
+                 (> timestamp ?t1) (< timestamp ?t2)])  ;; 中間沒有其他相同事件
+  =>
+  (insert! (->PatternDetected ?player-id (str ?type "→" ?type) ?t1 ?t2)))
+```
+
+### 6.3.3 使用累加器收集事件序列
+
+```clojure
+;; 規則：收集玩家最近的事件序列（最多10個）
+(defrule collect-recent-events
+  [GameEvent (= player-id ?player-id) (= timestamp ?ts)]
+  (not [PlayerEventHistory (= player-id ?player-id)])
+  =>
+  (insert! (->PlayerEventHistory ?player-id [])))
+
+(defrule update-event-history
+  [GameEvent (= player-id ?player-id) (= event-type ?type) (= timestamp ?ts) :as ?event]
+  [PlayerEventHistory (= player-id ?player-id) (= events ?events) :as ?history]
+  =>
+  (let [new-events (take 10 (conj ?events ?event))]  ;; 保留最近10個
+    (update! ?history assoc :events new-events)))
+```
+
+---
+
+## 6.4 時間窗口檢測
+
+### 6.4.1 固定時間窗口
+
+```clojure
+;; 規則：檢測 5 秒內的連續攻擊
+(defrule detect-combo-in-window
+  [GameEvent (= player-id ?player-id) (= event-type :attack) (= timestamp ?t1)]
+  [GameEvent (= player-id ?player-id) (= event-type :attack) (= timestamp ?t2)
+   (> ?t2 ?t1) (<= (- ?t2 ?t1) 5000)]  ;; 5秒內
+  (not [GameEvent (= player-id ?player-id) (= event-type :attack)
+                 (> timestamp ?t1) (< timestamp ?t2)])
+  (not [ComboDetected (= player-id ?player-id) (= start ?t1)])
+  =>
+  (insert! (->ComboDetected ?player-id ?t1 ?t2 2)))
+
+;; 規則：檢測 3 秒內的技能連招
+(defrule detect-skill-combo
+  [GameEvent (= player-id ?player-id) (= event-type :skill) (= timestamp ?t1)]
+  [GameEvent (= player-id ?player-id) (= event-type :skill) (= timestamp ?t2)
+   (> ?t2 ?t1) (<= (- ?t2 ?t1) 3000)]
+  (not [SkillComboDetected (= player-id ?player-id)])
+  =>
+  (insert! (->SkillComboDetected ?player-id ?t1 ?t2)))
+```
+
+### 6.4.2 滑動時間窗口
+
+```clojure
+;; 規則：檢測 10 秒內的傷害總和
+(defrule damage-in-window
+  [?damage-events <- (acc/all) :from [GameEvent (= event-type :damage) (> timestamp ?window-start)]]
+  [WindowState (= window-start ?window-start) (= window-end ?window-end)]
+  (not [DamageSum])
+  =>
+  (let [total-damage (reduce + (map :value ?damage-events))]
+    (insert! (->DamageSum ?window-start ?window-end total-damage))))
+
+;; 規則：滑動窗口更新（每秒）
+(defrule slide-time-window
+  [WindowState (= window-start ?old-start) (= window-end ?old-end) :as ?state]
+  [TimerEvent (= type :tick) (= timestamp ?now)]
+  (>= ?now (+ ?old-start 1000))  ;; 每秒滑動
+  =>
+  (update! ?state assoc 
+           :window-start (+ ?old-start 1000)
+           :window-end (+ ?old-end 1000)))
+```
+
+### 6.4.3 衰減窗口
+
+```clojure
+;; 規則：指數衰減的加權事件計數
+(defrecord DecayingCounter [player-id value last-update decay-rate])
+
+(defrule update-decaying-counter
+  [GameEvent (= player-id ?player-id) (= timestamp ?now) :as ?event]
+  [DecayingCounter (= player-id ?player-id) (= value ?old-value) 
+                   (= last-update ?last) :as ?counter]
+  (not [CounterUpdated (= player-id ?player-id)])
+  =>
+  (let [time-delta (- ?now ?last)
+        decay-factor (Math/exp (- (* ?decay-rate time-delta)))
+        new-value (+ 1 (* ?old-value decay-factor))]
+    (update! ?counter assoc :value new-value :last-update ?now)))
+```
+
+---
+
+## 6.5 複雜時序模式
+
+### 6.5.1 缺失事件檢測
+
+```clojure
+;; 規則：檢測心跳超時
+(defrule detect-heartbeat-timeout
+  [GameEvent (= player-id ?player-id) (= event-type :heartbeat) (= timestamp ?last-heartbeat)]
+  [CurrentTime (= now ?now)]
+  (> (- ?now ?last-heartbeat) 30000)  ;; 30秒未收到心跳
+  (not [TimeoutDetected (= player-id ?player-id)])
+  =>
+  (insert! (->TimeoutDetected ?player-id :heartbeat-timeout)))
+
+;; 規則：檢測連擊中斷
+(defrule detect-combo-break
+  [GameEvent (= player-id ?player-id) (= event-type :attack) (= timestamp ?t1)]
+  (not [GameEvent (= player-id ?player-id) (= event-type :attack) 
+                 (> timestamp ?t1) (< timestamp (+ ?t1 3000))])
+  [CurrentTime (= now ?now)]
+  (> ?now (+ ?t1 3000))
+  [ComboState (= player-id ?player-id) (= combo-count ?count) (> ?count 0)]
+  (not [ComboBroken (= player-id ?player-id)])
+  =>
+  (insert! (->ComboBroken ?player-id ?count ?t1)))
+```
+
+### 6.5.2 閾值觸發模式
+
+```clojure
+;; 規則：檢測短時間內多次傷害
+(defrule detect-burst-damage
+  [?damage-events <- (acc/all) :from [GameEvent (= event-type :damage) 
+                                       (= target-id ?target-id)
+                                       (> timestamp (- ?now 2000))]]
+  [CurrentTime (= now ?now)]
+  (let [total-damage (reduce + (map :value ?damage-events))
+        event-count (count ?damage-events)]
+    (and (> total-damage 500) (> event-count 3)))
+  (not [BurstDamageDetected (= target-id ?target-id)])
+  =>
+  (insert! (->BurstDamageDetected ?target-id total-damage event-count)))
+
+;; 規則：檢測治療量不足
+(defrule detect-insufficient-healing
+  [?damage-events <- (acc/sum :value) :from [GameEvent (= event-type :damage)
+                                              (= target-id ?target-id)
+                                              (> timestamp (- ?now 5000))]]
+  [?heal-events <- (acc/sum :value) :from [GameEvent (= event-type :heal)
+                                            (= target-id ?target-id)
+                                            (> timestamp (- ?now 5000))]]
+  [CurrentTime (= now ?now)]
+  (< ?heal-events (* ?damage-events 0.5))  ;; 治療量不足傷害量的50%
+  (not [HealingInsufficient (= target-id ?target-id)])
+  =>
+  (insert! (->HealingInsufficient ?target-id ?damage-events ?heal-events)))
+```
+
+### 6.5.3 模式否定與排除
+
+```clojure
+;; 規則：檢測無閃避的連續命中
+(defrule detect-no-dodge-streak
+  [GameEvent (= player-id ?attacker) (= event-type :hit) (= timestamp ?t1)]
+  [GameEvent (= player-id ?attacker) (= event-type :hit) (= timestamp ?t2)
+   (> ?t2 ?t1) (<= (- ?t2 ?t1) 2000)]
+  (not [GameEvent (= player-id ?defender) (= event-type :dodge)
+                 (> timestamp ?t1) (< timestamp ?t2)])  ;; 期間無閃避
+  (not [NoDodgeStreak (= attacker ?attacker)])
+  =>
+  (insert! (->NoDodgeStreak ?attacker ?t1 ?t2)))
+```
+
+---
+
+## 6.6 完整範例：連擊系統（強化版）
+
+### 6.6.1 事實定義
+
+```clojure
+(ns tutorial.ch06.combo-system
+  (:require [clara.rules :refer :all]))
+
+;; 玩家動作事件
+(defrecord ActionEvent [player-id action timestamp frame])
+
+;; 連擊規則定義
+(defrecord ComboRule [id name actions required-time-window damage])
+
+;; 連擊狀態
+(defrecord ComboState [player-id current-step last-action-time matched-actions])
+
+;; 連擊執行結果
+(defrecord ComboExecuted [player-id combo-name damage timestamp])
+
+;; 連擊超時
+(defrecord ComboTimeout [player-id])
+
+;; 預定義連擊規則
+(def combo-rules
+  [(->ComboRule "combo-1" "三連擊" [:light :light :heavy] 3000 50)
+   (->ComboRule "combo-2" "快速連打" [:light :light :light] 1500 40)
+   (->ComboRule "combo-3" "重擊終結" [:light :heavy :special] 4000 80)
+   (->ComboRule "combo-4" "極限連段" [:special :light :heavy :special] 5000 150)])
+```
+
+### 6.6.2 規則定義
+
+```clojure
+;; 規則1：開始新連擊
+(defrule start-combo
+  [ActionEvent (= player-id ?player-id) (= action ?action) (= timestamp ?ts)]
+  (not [ComboState (= player-id ?player-id)])
+  [ComboRule (= id ?rule-id) (= actions [?action & _])]
+  =>
+  (insert! (->ComboState ?player-id 1 ?ts [?action])))
+
+;; 規則2：延續連擊
+(defrule continue-combo
+  [ActionEvent (= player-id ?player-id) (= action ?action) (= timestamp ?ts)]
+  [ComboState (= player-id ?player-id) (= current-step ?step) 
+              (= last-action-time ?last-ts) (= matched-actions ?matched)
+              :as ?state]
+  [ComboRule (= actions ?actions) (contains? (nth ?actions ?step) ?action)]
+  (<= (- ?ts ?last-ts) ?time-window)
+  =>
+  (let [new-step (inc ?step)
+        new-matched (conj ?matched ?action)]
+    (update! ?state assoc 
+             :current-step new-step
+             :last-action-time ?ts
+             :matched-actions new-matched)))
+
+;; 規則3：完成連擊
+(defrule complete-combo
+  [ComboState (= player-id ?player-id) (= current-step ?step)
+              (= matched-actions ?matched) (= last-action-time ?ts)
+              :as ?state]
+  [ComboRule (= id ?rule-id) (= actions ?actions) (= name ?name)
+             (= damage ?damage)]
+  (= ?step (count ?actions))  ;; 已匹配所有動作
+  =>
+  (insert! (->ComboExecuted ?player-id ?name ?damage ?ts))
+  (retract! ?state))
+
+;; 規則4：連擊超時
+(defrule combo-timeout
+  [ComboState (= player-id ?player-id) (= last-action-time ?last-ts) :as ?state]
+  [ActionEvent (= player-id ?player-id) (= timestamp ?ts)]
+  (> (- ?ts ?last-ts) 3000)  ;; 3秒無動作
+  =>
+  (insert! (->ComboTimeout ?player-id))
+  (retract! ?state))
+
+;; 規則5：連擊失敗（動作不匹配）
+(defrule combo-failure
+  [ActionEvent (= player-id ?player-id) (= action ?action) (= timestamp ?ts)]
+  [ComboState (= player-id ?player-id) (= current-step ?step) 
+              (= last-action-time ?last-ts) :as ?state]
+  [ComboRule (= actions ?actions)]
+  (not= ?action (nth ?actions ?step))  ;; 動作不匹配
+  (<= (- ?ts ?last-ts) 3000)
+  =>
+  (retract! ?state))
+```
+
+### 6.6.3 執行範例
+
+```clojure
+(defn simulate-combo-system []
+  (let [session (-> (mk-session 'tutorial.ch06.combo-system)
+                    (insert-all combo-rules)
+                    (insert (->ActionEvent "player-1" :light 1000 1))
+                    (insert (->ActionEvent "player-1" :light 1200 2))
+                    (insert (->ActionEvent "player-1" :heavy 1400 3))
+                    (insert (->ActionEvent "player-1" :light 1600 4))
+                    (insert (->ActionEvent "player-1" :heavy 1800 5))
+                    (insert (->ActionEvent "player-1" :special 2000 6))
+                    (fire-rules))]
+    
+    (println "=== 連擊系統執行結果 ===")
+    (println "執行的連擊:" (query session ComboExecuted))
+    (println "連擊超時:" (query session ComboTimeout))
+    (println "連擊狀態:" (query session ComboState))))
+```
+
+---
+
+## 6.7 應用場景
+
+### 6.7.1 玩家行為分析
+
+```clojure
+;; 規則：檢測新手玩家特徵
+(defrule detect-newbie-pattern
+  [ActionEvent (= player-id ?player-id) (= action :move-random) (= timestamp ?t1)]
+  [ActionEvent (= player-id ?player-id) (= action :attack-air) (= timestamp ?t2)
+   (> ?t2 ?t1) (<= (- ?t2 ?t1) 1000)]
+  [ActionEvent (= player-id ?player-id) (= action :panic-roll) (= timestamp ?t3)
+   (> ?t3 ?t2) (<= (- ?t3 ?t2) 1000)]
+  (not [PlayerTag (= player-id ?player-id) (= tag :newbie)])
+  =>
+  (insert! (->PlayerTag ?player-id :newbie "表現出新手特徵")))
+
+;; 規則：檢測高手玩家特徵
+(defrule detect-expert-pattern
+  [ActionEvent (= player-id ?player-id) (= action :parry) (= timestamp ?t1)]
+  [ActionEvent (= player-id ?player-id) (= action :counter) (= timestamp ?t2)
+   (<= (- ?t2 ?t1) 200)]
+  [ActionEvent (= player-id ?player-id) (= action :combo) (= timestamp ?t3)
+   (<= (- ?t3 ?t2) 500)]
+  (not [PlayerTag (= player-id ?player-id) (= tag :expert)])
+  =>
+  (insert! (->PlayerTag ?player-id :expert "表現出高手特徵")))
+```
+
+### 6.7.2 異常檢測
+
+```clojure
+;; 規則：檢測可能的作弊行為（異常快的反應時間）
+(defrule detect-cheating-suspicion
+  [ActionEvent (= player-id ?player-id) (= action :dodge) (= timestamp ?t1)]
+  [ActionEvent (= player-id ?player-id) (= action :attack) (= timestamp ?t2)
+   (> ?t2 ?t1) (<= (- ?t2 ?t1) 50)]  ;; 50ms內反應，人類不可能
+  (not [CheatSuspicion (= player-id ?player-id)])
+  =>
+  (insert! (->CheatSuspicion ?player-id :impossible-reaction-time)))
+
+;; 規則：檢測資源異常增長
+(defrule detect-resource-anomaly
+  [?resource-events <- (acc/all) :from [ResourceEvent (= player-id ?player-id)
+                                         (> timestamp (- ?now 60000))]]
+  [CurrentTime (= now ?now)]
+  (let [growth-rate (calculate-growth-rate ?resource-events)]
+    (> growth-rate 1000))  ;; 每秒增長超過1000，異常
+  (not [ResourceAnomaly (= player-id ?player-id)])
+  =>
+  (insert! (->ResourceAnomaly ?player-id growth-rate)))
+```
+
+### 6.7.3 遊戲平衡性分析
+
+```clojure
+;; 規則：檢測某技能過於強勢
+(defrule detect-op-skill
+  [?skill-usage <- (acc/count) :from [GameEvent (= event-type :use-skill) 
+                                       (= skill-id ?skill-id)
+                                       (> timestamp (- ?now 300000))]]  ;; 5分鐘內
+  [?skill-wins <- (acc/count) :from [GameEvent (= event-type :match-win)
+                                      (= winning-skill ?skill-id)
+                                      (> timestamp (- ?now 300000))]]
+  [CurrentTime (= now ?now)]
+  (> (/ ?skill-wins ?skill-usage) 0.7)  ;; 使用後勝率超過70%
+  (not [OverpoweredSkill (= skill-id ?skill-id)])
+  =>
+  (insert! (->OverpoweredSkill ?skill-id 
+                                (/ ?skill-wins ?skill-usage)
+                                ?skill-usage)))
+```
+
+---
+
+## 6.8 常見陷阱與解決方案
+
+### 6.8.1 時間同步問題
+
+```clojure
+;; ❌ 問題：使用系統時間，不同節點可能不同步
+(defrule problematic-time
+  [GameEvent (= timestamp (System/currentTimeMillis))]  ;; 依賴系統時間
+  =>
+  )
+
+;; ✅ 解決：使用統一的邏輯時間
+(defrecord GameTick [tick-number timestamp])
+
+(defrule use-logical-time
+  [GameEvent (= tick ?tick)]  ;; 使用遊戲刻數
+  [GameTick (= tick-number ?current-tick)]
+  (<= (- ?current-tick ?tick) 5)  ;; 5刻內
+  =>
+  )
+```
+
+### 6.8.2 事件順序不確定性
+
+```clojure
+;; ❌ 問題：同一時間戳的事件順序不確定
+(defrule problematic-order
+  [Event (= timestamp ?ts) (= type :event-a)]
+  [Event (= timestamp ?ts) (= type :event-b)]  ;; 相同時間戳，順序不定
+  =>
+  )
+
+;; ✅ 解決：使用序列號或更精細的時間
+(defrecord Event [id type timestamp sequence])
+
+(defrule deterministic-order
+  [Event (= timestamp ?ts) (= sequence ?seq1) (= type :event-a)]
+  [Event (= timestamp ?ts) (= sequence ?seq2) (= type :event-b)
+   (> ?seq2 ?seq1)]  ;; 使用序列號保證順序
+  =>
+  )
+```
+
+### 6.8.3 事件爆炸問題
+
+```clojure
+;; ❌ 問題：累積過多歷史事件導致效能下降
+(defrule memory-blow
+  [?all-events <- (acc/all) :from [Event]]  ;; 收集所有事件
+  =>
+  )
+
+;; ✅ 解決：使用時間窗口限制歷史
+(defrule bounded-history
+  [?recent-events <- (acc/all) :from [Event (> timestamp (- now 60000))]]  ;; 只保留最近1分鐘
+  [CurrentTime (= now ?now)]
+  =>
+  )
+```
+
+---
+
+## 6.9 效能優化
+
+### 6.9.1 事件分組與索引
+
+```clojure
+;; 為常用查詢建立輔助事實
+(defrule index-events-by-player
+  [GameEvent (= player-id ?player-id) (= timestamp ?ts) :as ?event]
+  (not [PlayerEventIndex (= player-id ?player-id) (= event-id (:id ?event))])
+  =>
+  (insert! (->PlayerEventIndex ?player-id (:id ?event) ?ts)))
+
+;; 使用索引加速查詢
+(defrule fast-player-query
+  [PlayerEventIndex (= player-id ?player-id) (= event-id ?event-id)]
+  [GameEvent (= id ?event-id) (= event-type ?type)]
+  =>
+  ;; 快速查找玩家事件
+  )
+```
+
+### 6.9.2 時間分桶
+
+```clojure
+;; 將事件按時間分桶，減少比對次數
+(defrecord TimeBucket [bucket-start events])
+
+(defrule bucket-events
+  [GameEvent (= timestamp ?ts) :as ?event]
+  (not [TimeBucket (= bucket-start ?bucket-start)])
+  =>
+  (let [bucket-start (* (int (/ ?ts 1000)) 1000)]  ;; 每秒一個桶
+    (insert! (->TimeBucket bucket-start [?event]))))
+
+(defrule add-to-bucket
+  [GameEvent (= timestamp ?ts) :as ?event]
+  [TimeBucket (= bucket-start ?bucket-start) (= events ?events) :as ?bucket]
+  (= ?bucket-start (* (int (/ ?ts 1000)) 1000))
+  =>
+  (update! ?bucket assoc :events (conj ?events ?event)))
+```
+
+---
+
+## 6.10 進階練習
+
+### 練習1：複雜連擊系統
+
+擴展連擊系統，支援：
+- 分支連擊（多種可能的後續動作）
+- 連擊中斷與懲罰
+- 連擊傷害遞增公式
+- 視覺化的連擊路徑
+
+### 練習2：即時策略遊戲的開局檢測
+
+檢測即時策略遊戲中的常見開局戰術：
+- 快攻（5分鐘內生產戰鬥單位）
+- 經濟開局（優先發展經濟）
+- 科技開局（快速升級）
+- 根據檢測結果給予玩家提示
+
+### 練習3：異常檢測系統
+
+實現一個遊戲中的反作弊系統：
+- 檢測異常快的反應時間
+- 檢測重複的完美操作模式
+- 檢測資源數值的異常波動
+- 生成可疑玩家報告
+
+### 練習4：時序預測
+
+實現一個簡單的預測系統：
+- 根據歷史行為預測玩家下一步動作
+- 動態調整遊戲難度
+- 預測命中與閃避機率
+
+---
+
+## 6.11 小結
+
+本章涵蓋了時序事件序列在規則引擎中的完整實作：
+
+| 重點 | 說明 |
+|------|------|
+| **時間表示** | 使用時間戳或邏輯時間表示事件順序 |
+| **順序檢測** | A→B 模式，確保時間遞增 |
+| **時間窗口** | 固定窗口、滑動窗口、衰減窗口 |
+| **缺失檢測** | 檢測應該發生但未發生的事件 |
+| **應用場景** | 連擊系統、行為分析、異常檢測 |
+| **效能優化** | 事件分組、時間分桶、限制歷史 |
+
+時序事件序列是規則引擎中最強大的功能之一，它讓靜態的規則能夠理解時間維度上的動態行為。
+
+下一步，我們將在第7章學習**優先權佇列（Priority Queue）**，掌握如何從多個候選中選出最優者。
+
+---
+
+是否需要我繼續撰寫**第7章：優先權佇列**？
