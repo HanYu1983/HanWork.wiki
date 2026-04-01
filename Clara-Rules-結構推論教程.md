@@ -3426,3 +3426,716 @@ Clara Rules 的規則執行是**非確定性**的，不保證特定順序：
 ---
 
 是否需要我繼續撰寫**第7章：優先權佇列**？
+
+# 第7章：優先權佇列（Priority Queue）
+
+## 7.1 學習目標
+
+完成本章後，你將能夠：
+
+- 理解在規則引擎中實現優先權佇列的原理
+- 掌握使用累加器選出最高/最低優先級元素
+- 實現行動順序系統、目標選擇系統
+- 處理動態優先級變化與衝突解決
+- 應用優先權佇列於遊戲 AI 與資源分配
+
+---
+
+## 7.2 核心概念
+
+### 7.2.1 什麼是優先權佇列？
+
+優先權佇列（Priority Queue）是一種抽象資料結構，每個元素都有關聯的優先級，規則引擎需要**動態選出當前優先級最高（或最低）的元素**。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    優先權佇列結構                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   元素列表：                                                │
+│   ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐     │
+│   │ 元素A   │  │ 元素B   │  │ 元素C   │  │ 元素D   │     │
+│   │ 優先級:5│  │ 優先級:9│  │ 優先級:2│  │ 優先級:7│     │
+│   └─────────┘  └─────────┘  └─────────┘  └─────────┘     │
+│        │            │            │            │           │
+│        └────────────┴────────────┴────────────┘           │
+│                        │                                   │
+│                        ▼                                   │
+│              ┌─────────────────┐                          │
+│              │  最高優先級元素  │                          │
+│              │  元素B (優先級9) │                          │
+│              └─────────────────┘                          │
+│                                                             │
+│   特性：                                                    │
+│   - 動態變化：元素可被添加/移除，優先級可實時更新            │
+│   - 即時選取：規則引擎自動維護當前最高優先級元素              │
+│   - 反應式：當元素或優先級變化時，結果自動更新               │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 7.2.2 優先權佇列的表達方式
+
+```clojure
+;; 帶優先級的任務
+(defrecord Task [id name priority status])
+
+;; 帶優先級的單位行動
+(defrecord ActionRequest [unit-id action-type priority timestamp])
+
+;; 當前最高優先級元素（推論結果）
+(defrecord CurrentHighest [item-id priority])
+
+;; 行動隊列（排序後的結果）
+(defrecord ActionQueue [queue ordered-items])
+```
+
+---
+
+## 7.3 基礎優先權佇列
+
+### 7.3.1 使用 acc/max 找出最高優先級
+
+```clojure
+(ns tutorial.ch07
+  (:require [clara.rules :refer :all]))
+
+;; 事實定義
+(defrecord ActionItem [id name priority executor])
+
+;; 規則：找出當前最高優先級的行動
+(defrule find-highest-priority
+  [?max-priority <- (acc/max :priority) :from [ActionItem]]
+  [?highest-items <- (acc/all) :from [ActionItem (= priority ?max-priority)]]
+  (not [CurrentHighest])
+  =>
+  (let [best-item (first ?highest-items)]
+    (insert! (->CurrentHighest (:id best-item) ?max-priority))))
+
+;; 規則：執行最高優先級行動
+(defrule execute-highest-priority
+  [CurrentHighest (= item-id ?item-id)]
+  [ActionItem (= id ?item-id) (= name ?name) (= executor ?executor) :as ?item]
+  (not [ActionExecuted (= item-id ?item-id)])
+  =>
+  (println "執行:" ?name "由" ?executor)
+  (insert! (->ActionExecuted ?item-id))
+  (retract! ?item))  ;; 執行後移除
+```
+
+### 7.3.2 使用 acc/min 找出最低優先級
+
+```clojure
+;; 規則：找出當前最低優先級的行動（例如：可延遲的任務）
+(defrule find-lowest-priority
+  [?min-priority <- (acc/min :priority) :from [ActionItem]]
+  [?lowest-items <- (acc/all) :from [ActionItem (= priority ?min-priority)]]
+  (not [CurrentLowest])
+  =>
+  (let [worst-item (first ?lowest-items)]
+    (insert! (->CurrentLowest (:id worst-item) ?min-priority))))
+
+;; 規則：延遲低優先級行動
+(defrule postpone-low-priority
+  [CurrentLowest (= item-id ?item-id) (= priority ?priority)]
+  [ActionItem (= id ?item-id) :as ?item]
+  (< ?priority 3)  ;; 優先級太低
+  (not [ActionPostponed (= item-id ?item-id)])
+  =>
+  (println "延遲低優先級行動:" (:name ?item))
+  (insert! (->ActionPostponed ?item-id))
+  (retract! ?item))
+```
+
+### 7.3.3 多維度優先級
+
+```clojure
+;; 帶多個優先級維度的任務
+(defrecord ComplexTask [id name urgency importance deadline])
+
+;; 規則：計算綜合優先級
+(defrule calculate-composite-priority
+  [ComplexTask (= id ?id) (= urgency ?u) (= importance ?i) (= deadline ?d) :as ?task]
+  (not [TaskPriority (= id ?id)])
+  =>
+  (let [composite-priority (+ (* ?u 0.5) (* ?i 0.3) (* (calculate-deadline-urgency ?d) 0.2))]
+    (insert! (->TaskPriority ?id composite-priority))))
+
+;; 規則：找出綜合優先級最高的任務
+(defrule find-highest-composite-priority
+  [?max-priority <- (acc/max :priority) :from [TaskPriority]]
+  [?highest-tasks <- (acc/all) :from [TaskPriority (= priority ?max-priority)]]
+  (not [HighestPriorityTask])
+  =>
+  (let [best-task (first ?highest-tasks)]
+    (insert! (->HighestPriorityTask (:id best-task) ?max-priority))))
+```
+
+---
+
+## 7.4 動態優先級
+
+### 7.4.1 基於狀態的優先級變化
+
+```clojure
+(defrecord Unit [id hp max-hp attack mp status])
+
+(defrecord UnitAction [unit-id action-type base-priority])
+
+;; 規則：根據單位狀態動態調整優先級
+(defrule adjust-priority-by-health
+  [Unit (= id ?id) (= hp ?hp) (= max-hp ?max-hp)]
+  [UnitAction (= unit-id ?id) (= base-priority ?base) :as ?action]
+  (not [AdjustedPriority (= unit-id ?id)])
+  =>
+  (let [health-ratio (/ ?hp ?max-hp)
+        priority-modifier (cond
+                            (< health-ratio 0.2) 100  ;; 瀕死，緊急治療
+                            (< health-ratio 0.5) 50   ;; 重傷
+                            (< health-ratio 0.8) 10   ;; 輕傷
+                            :else 0)]
+    (insert! (->AdjustedPriority ?id (+ ?base priority-modifier)))))
+
+;; 規則：根據是否有增益效果調整優先級
+(defrule adjust-priority-by-buff
+  [Unit (= id ?id)]
+  [Buff (= unit-id ?id) (= type :enrage) (= value ?value)]
+  [UnitAction (= unit-id ?id) (= base-priority ?base) :as ?action]
+  (not [AdjustedPriority (= unit-id ?id)])
+  =>
+  (insert! (->AdjustedPriority ?id (+ ?base (* ?value 2)))))
+```
+
+### 7.4.2 冷卻時間與優先級
+
+```clojure
+(defrecord Ability [unit-id ability-id cooldown-remaining base-priority])
+
+;; 規則：根據冷卻時間調整優先級（冷卻越久，優先級越高）
+(defrule adjust-priority-by-cooldown
+  [Ability (= unit-id ?id) (= ability-id ?aid) (= cooldown-remaining ?cd) 
+           (= base-priority ?base) :as ?ability]
+  (not [AbilityPriority (= unit-id ?id) (= ability-id ?aid)])
+  =>
+  (let [priority-modifier (* ?cd 0.1)]  ;; 每1秒冷卻增加0.1優先級
+    (insert! (->AbilityPriority ?id ?aid (+ ?base priority-modifier)))))
+
+;; 規則：冷卻完成時立即提升優先級
+(defrule cooldown-complete-boost
+  [Ability (= unit-id ?id) (= ability-id ?aid) (= cooldown-remaining 0)]
+  [AbilityPriority (= unit-id ?id) (= ability-id ?aid) (= priority ?old-prio) :as ?ap]
+  (not [CooldownBoostApplied (= unit-id ?id) (= ability-id ?aid)])
+  =>
+  (update! ?ap assoc :priority (+ ?old-prio 1000))  ;; 冷卻完成，大幅提升優先級
+  (insert! (->CooldownBoostApplied ?id ?aid)))
+```
+
+### 7.4.3 威脅值動態優先級
+
+```clojure
+(defrecord Threat [target-id source-id value])
+
+(defrecord AttackTarget [target-id priority])
+
+;; 規則：根據累積威脅值計算攻擊優先級
+(defrule calculate-threat-priority
+  [?threats <- (acc/all) :from [Threat (= source-id ?source-id)]]
+  (not [AttackPriority (= source-id ?source-id)])
+  =>
+  (let [total-threat-by-target (group-by :target-id ?threats)
+        highest-threat (->> total-threat-by-target
+                            (map (fn [[target threats]] 
+                                   [target (reduce + (map :value threats))]))
+                            (sort-by second >)
+                            first)]
+    (when highest-threat
+      (insert! (->AttackPriority (first highest-threat) (second highest-threat))))))
+```
+
+---
+
+## 7.5 行動順序系統
+
+### 7.5.1 回合制行動順序
+
+```clojure
+(ns tutorial.ch07.turn-order
+  (:require [clara.rules :refer :all]))
+
+(defrecord Character [id name speed action-points])
+
+(defrecord TurnOrder [character-id initiative])
+
+(defrecord CurrentTurn [character-id])
+
+(defrecord TurnQueue [ordered-characters])
+
+;; 規則：計算先攻值（速度 + 隨機值）
+(defrule calculate-initiative
+  [Character (= id ?id) (= speed ?speed)]
+  (not [TurnOrder (= character-id ?id)])
+  =>
+  (let [initiative (+ ?speed (rand-int 20))]  ;; 速度 + 隨機 0-19
+    (insert! (->TurnOrder ?id initiative))))
+
+;; 規則：建立行動順序隊列（按先攻值排序）
+(defrule build-turn-queue
+  [?orders <- (acc/all) :from [TurnOrder]]
+  (not [TurnQueue])
+  =>
+  (let [sorted-orders (->> ?orders
+                           (sort-by :initiative >)  ;; 降序
+                           (map :character-id))]
+    (insert! (->TurnQueue sorted-orders))))
+
+;; 規則：開始當前回合
+(defrule start-turn
+  [TurnQueue (= ordered-characters [?first & _]) :as ?queue]
+  (not [CurrentTurn])
+  =>
+  (insert! (->CurrentTurn ?first)))
+
+;; 規則：結束當前回合，移動到下一個
+(defrule end-turn
+  [CurrentTurn (= character-id ?current-id)]
+  [TurnQueue (= ordered-characters [?current-id & ?rest]) :as ?queue]
+  (not [TurnEnded (= character-id ?current-id)])
+  =>
+  (if (empty? ?rest)
+    ;; 回合結束，重新計算先攻值
+    (do (retract! ?queue)
+        (doseq [order (query session TurnOrder)]
+          (retract! order))
+        (insert! (->TurnEndMarker)))
+    ;; 繼續下一個角色
+    (do (update! ?queue assoc :ordered-characters ?rest)
+        (retract! (first (query session CurrentTurn)))
+        (insert! (->CurrentTurn (first ?rest))))))
+```
+
+### 7.5.2 即時行動優先級
+
+```clojure
+(defrecord ActionRequest [character-id action-type priority timestamp])
+
+(defrecord ActionExecution [character-id action-type timestamp])
+
+;; 規則：從多個行動請求中選出最高優先級
+(defrule select-next-action
+  [?max-priority <- (acc/max :priority) :from [ActionRequest]]
+  [?best-actions <- (acc/all) :from [ActionRequest (= priority ?max-priority)]]
+  (not [ActionSelected])
+  =>
+  (let [selected (->> ?best-actions
+                      (sort-by :timestamp)  ;; 同優先級時選最早的
+                      first)]
+    (insert! (->ActionSelected (:character-id selected) 
+                               (:action-type selected)
+                               (:priority selected)))))
+
+;; 規則：執行選中的行動
+(defrule execute-selected-action
+  [ActionSelected (= character-id ?id) (= action-type ?action)]
+  [ActionRequest (= character-id ?id) (= action-type ?action) :as ?request]
+  (not [ActionExecution (= character-id ?id)])
+  =>
+  (insert! (->ActionExecution ?id ?action (System/currentTimeMillis)))
+  (retract! ?request)
+  (retract! (first (query session ActionSelected))))
+```
+
+### 7.5.3 搶先行動系統
+
+```clojure
+(defrecord Interrupt [character-id interrupt-type priority])
+
+(defrecord NormalAction [character-id action-type priority])
+
+;; 規則：中斷優先級高於普通行動
+(defrule interrupt-override
+  [?max-interrupt <- (acc/max :priority) :from [Interrupt]]
+  [?max-normal <- (acc/max :priority) :from [NormalAction]]
+  (or (nil? ?max-normal) (> ?max-interrupt ?max-normal))
+  (not [ActionSelected])
+  =>
+  (insert! (->ActionSelected :interrupt ?max-interrupt)))
+
+;; 規則：執行中斷
+(defrule execute-interrupt
+  [ActionSelected (= action-type :interrupt) (= priority ?priority)]
+  [?interrupt <- (acc/all) :from [Interrupt (= priority ?priority)]]
+  =>
+  (let [best-interrupt (first ?interrupt)]
+    (println "中斷執行!" (:character-id best-interrupt) (:interrupt-type best-interrupt))
+    (retract! best-interrupt)
+    (retract! (first (query session ActionSelected)))))
+```
+
+---
+
+## 7.6 完整範例：AI 目標選擇系統
+
+### 7.6.1 場景說明
+
+實現一個 RPG 戰鬥的 AI 目標選擇系統：
+- 每個敵人有威脅值計算
+- 考慮距離、生命值、仇恨值等多個因素
+- 動態調整攻擊目標
+- 支持群體控制和優先擊殺邏輯
+
+### 7.6.2 事實定義
+
+```clojure
+(ns tutorial.ch07.target-selection
+  (:require [clara.rules :refer :all]))
+
+;; 單位
+(defrecord Unit [id name team hp max-hp attack distance threat-value])
+
+;; 仇恨值
+(defrecord Hate [source-id target-id value])
+
+;; 增益效果
+(defrecord Buff [unit-id type value duration])
+
+;; 目標選擇請求
+(defrecord TargetSelection [ai-unit-id priority-criteria])
+
+;; 候選目標
+(defrecord CandidateTarget [target-id score factors])
+
+;; 最終選定的目標
+(defrecord SelectedTarget [ai-unit-id target-id reason])
+```
+
+### 7.6.3 規則定義
+
+```clojure
+;; 規則1：計算基礎威脅分數
+(defrule calculate-base-threat
+  [Unit (= id ?ai-id) (= team :enemy)]
+  [Unit (= id ?target-id) (= team :friendly) (= hp ?hp) (= max-hp ?max-hp) 
+   (= distance ?dist) (= threat-value ?base-threat)]
+  (not [CandidateTarget (= target-id ?target-id)])
+  =>
+  (let [health-factor (/ (- ?max-hp ?hp) ?max-hp)  ;; 血量越低分數越高
+        distance-factor (/ 1 (max 1 ?dist))         ;; 距離越近分數越高
+        threat-score (* ?base-threat 
+                        (+ 0.5 (* 2 health-factor) (* 0.3 distance-factor)))]
+    (insert! (->CandidateTarget ?target-id threat-score 
+                                 {:health health-factor 
+                                  :distance distance-factor
+                                  :base ?base-threat}))))
+
+;; 規則2：考慮仇恨值調整分數
+(defrule adjust-by-hate
+  [CandidateTarget (= target-id ?target-id) (= score ?score) :as ?candidate]
+  [?total-hate <- (acc/sum :value) :from [Hate (= source-id ?ai-id) (= target-id ?target-id)]]
+  (not [HateAdjusted (= target-id ?target-id)])
+  =>
+  (let [hate-factor (min 2.0 (/ ?total-hate 100))  ;; 仇恨值最高提升2倍
+        new-score (* ?score (+ 1 hate-factor))]
+    (update! ?candidate assoc :score new-score)
+    (insert! (->HateAdjusted ?target-id))))
+
+;; 規則3：考慮增益效果調整分數
+(defrule adjust-by-buff
+  [CandidateTarget (= target-id ?target-id) (= score ?score) :as ?candidate]
+  [Buff (= unit-id ?target-id) (= type :defense-buff) (= value ?value)]
+  (not [BuffAdjusted (= target-id ?target-id)])
+  =>
+  (let [defense-penalty (/ 1 (+ 1 (* ?value 0.1)))  ;; 防禦增益降低優先級
+        new-score (* ?score defense-penalty)]
+    (update! ?candidate assoc :score new-score)
+    (insert! (->BuffAdjusted ?target-id))))
+
+;; 規則4：特殊目標優先級（例如：治療者優先擊殺）
+(defrule prioritize-healers
+  [CandidateTarget (= target-id ?target-id) (= score ?score) :as ?candidate]
+  [Unit (= id ?target-id) (= name ?name) (re-find #"Priest|Cleric|Healer" ?name)]
+  (not [HealerPriority (= target-id ?target-id)])
+  =>
+  (update! ?candidate assoc :score (* ?score 1.5))  ;; 治療者優先級提升50%
+  (insert! (->HealerPriority ?target-id)))
+
+;; 規則5：瀕死目標優先擊殺
+(defrule prioritize-low-health
+  [CandidateTarget (= target-id ?target-id) (= score ?score) :as ?candidate]
+  [Unit (= id ?target-id) (= hp ?hp) (= max-hp ?max-hp)]
+  (< ?hp (* ?max-hp 0.15))  ;; 生命低於15%
+  (not [LowHealthPriority (= target-id ?target-id)])
+  =>
+  (update! ?candidate assoc :score (* ?score 2.0))  ;; 瀕死目標優先級提升100%
+  (insert! (->LowHealthPriority ?target-id)))
+
+;; 規則6：選出最終目標（最高分數）
+(defrule select-best-target
+  [?max-score <- (acc/max :score) :from [CandidateTarget]]
+  [?best-targets <- (acc/all) :from [CandidateTarget (= score ?max-score)]]
+  [TargetSelection (= ai-unit-id ?ai-id)]
+  (not [SelectedTarget (= ai-unit-id ?ai-id)])
+  =>
+  (let [target (first ?best-targets)
+        reason (get-reason (:factors target))]
+    (insert! (->SelectedTarget ?ai-id (:target-id target) reason))))
+
+;; 規則7：沒有候選目標時的行為
+(defrule no-target-found
+  [TargetSelection (= ai-unit-id ?ai-id)]
+  (not [CandidateTarget])
+  (not [SelectedTarget (= ai-unit-id ?ai-id)])
+  =>
+  (insert! (->SelectedTarget ?ai-id nil "無可用目標")))
+```
+
+### 7.6.4 執行範例
+
+```clojure
+(defn simulate-target-selection []
+  (let [session (-> (mk-session 'tutorial.ch07.target-selection)
+                    (insert (->Unit "ai-1" "哥布林領袖" :enemy 150 150 30 0 50))
+                    (insert (->Unit "player-1" "戰士" :friendly 80 100 20 5 30))
+                    (insert (->Unit "player-2" "牧師" :friendly 60 80 15 8 40))
+                    (insert (->Unit "player-3" "法師" :friendly 45 60 35 10 35))
+                    (insert (->Hate "ai-1" "player-1" 45))
+                    (insert (->Hate "ai-1" "player-2" 30))
+                    (insert (->Hate "ai-1" "player-3" 60))
+                    (insert (->Buff "player-2" :defense-buff 5 10))
+                    (insert (->TargetSelection "ai-1" [:threat :health :distance]))
+                    (fire-rules))]
+    
+    (println "=== AI 目標選擇結果 ===")
+    (println "候選目標:" (query session CandidateTarget))
+    (println "最終選定:" (query session SelectedTarget))))
+```
+
+---
+
+## 7.7 應用場景
+
+### 7.7.1 資源分配系統
+
+```clojure
+(defrecord ResourceRequest [request-id unit-id resource-type amount priority])
+
+(defrecord ResourcePool [resource-type total-available allocated])
+
+;; 規則：按優先級分配資源
+(defrule allocate-resources-by-priority
+  [?max-priority <- (acc/max :priority) :from [ResourceRequest]]
+  [?highest-requests <- (acc/all) :from [ResourceRequest (= priority ?max-priority)]]
+  [ResourcePool (= resource-type ?type) (= total-available ?total) (= allocated ?alloc) :as ?pool]
+  (not [AllocationComplete])
+  =>
+  (let [remaining (- ?total ?alloc)
+        request (first ?highest-requests)
+        amount-to-allocate (min (:amount request) remaining)]
+    (when (> amount-to-allocate 0)
+      (insert! (->ResourceAllocation (:request-id request) amount-to-allocate))
+      (update! ?pool assoc :alloc (+ ?alloc amount-to-allocate)))))
+
+;; 規則：資源不足時按比例分配
+(defrule proportional-allocation
+  [ResourcePool (= resource-type ?type) (= total-available ?total) (= allocated ?alloc)]
+  [?requests <- (acc/all) :from [ResourceRequest]]
+  (>= (+ ?alloc (reduce + (map :amount ?requests))) ?total)  ;; 總需求超過供給
+  (not [ProportionalAllocation])
+  =>
+  (let [remaining (- ?total ?alloc)
+        total-demand (reduce + (map :amount ?requests))
+        ratio (/ remaining total-demand)]
+    (doseq [req ?requests]
+      (insert! (->ResourceAllocation (:request-id req) (* (:amount req) ratio))))))
+```
+
+### 7.7.2 技能施放優先級
+
+```clojure
+(defrecord Skill [id name mana-cost cooldown base-priority])
+
+(defrecord Caster [unit-id mana hp status])
+
+;; 規則：動態計算技能優先級
+(defrule calculate-skill-priority
+  [Skill (= id ?sid) (= mana-cost ?cost) (= cooldown ?cd) (= base-priority ?base)]
+  [Caster (= unit-id ?uid) (= mana ?mana) (= hp ?hp) (= status ?status)]
+  (not [SkillPriority (= unit-id ?uid) (= skill-id ?sid)])
+  =>
+  (let [priority-modifier (cond
+                            (<= ?mana ?cost) -1000  ;; 魔力不足
+                            (= ?status :enraged) 50   ;; 狂暴狀態加成
+                            (= ?status :poisoned) -20 ;; 中毒狀態減益
+                            :else 0)
+        cooldown-factor (* ?cd 0.1)
+        final-priority (+ ?base priority-modifier cooldown-factor)]
+    (insert! (->SkillPriority ?uid ?sid final-priority))))
+
+;; 規則：選擇最高優先級技能
+(defrule select-best-skill
+  [?max-priority <- (acc/max :priority) :from [SkillPriority (= unit-id ?uid)]]
+  [?best-skills <- (acc/all) :from [SkillPriority (= unit-id ?uid) (= priority ?max-priority)]]
+  [Caster (= unit-id ?uid)]
+  (not [SkillSelected (= unit-id ?uid)])
+  =>
+  (let [best-skill (first ?best-skills)]
+    (insert! (->SkillSelected ?uid (:skill-id best-skill) ?max-priority))))
+```
+
+### 7.7.3 事件處理優先級
+
+```clojure
+(defrecord GameEvent [id type priority timestamp handler])
+
+;; 規則：按優先級處理事件隊列
+(defrule process-events-by-priority
+  [?max-priority <- (acc/max :priority) :from [GameEvent]]
+  [?highest-events <- (acc/all) :from [GameEvent (= priority ?max-priority)]]
+  (not [EventProcessing])
+  =>
+  (let [next-event (->> ?highest-events
+                        (sort-by :timestamp)  ;; 同優先級先到先處理
+                        first)]
+    (insert! (->EventProcessing (:id next-event)))
+    (insert! (->EventToProcess (:handler next-event) (:data next-event)))))
+
+;; 規則：事件處理完成後移除
+(defrule event-processed
+  [EventProcessing (= event-id ?eid)]
+  [GameEvent (= id ?eid) :as ?event]
+  (not [EventProcessingComplete])
+  =>
+  (retract! ?event)
+  (retract! (first (query session EventProcessing)))
+  (insert! (->EventProcessingComplete)))
+```
+
+---
+
+## 7.8 效能考量與最佳實踐
+
+### 7.8.1 避免重複計算優先級
+
+```clojure
+;; ❌ 避免：每次查詢都重新計算
+(defrule inefficient-priority
+  [?max-priority <- (acc/max :priority) :from [Item]]  ;; 每次都遍歷所有 Item
+  =>
+  )
+
+;; ✅ 推薦：緩存優先級結果
+(defrule cache-priority
+  [?max-priority <- (acc/max :priority) :from [Item]]
+  (not [CachedMaxPriority])
+  =>
+  (insert! (->CachedMaxPriority ?max-priority)))  ;; 緩存結果
+
+(defrule use-cached-priority
+  [CachedMaxPriority (= priority ?max)]
+  [Item (= priority ?max) :as ?best-item]
+  =>
+  (process-best-item ?best-item))
+```
+
+### 7.8.2 優先級分組
+
+```clojure
+;; 按優先級級別分組，減少比較範圍
+(defrecord PriorityGroup [level items])
+
+(defrule group-by-priority
+  [Item (= priority ?priority) :as ?item]
+  (not [PriorityGroup (= level ?priority)])
+  =>
+  (insert! (->PriorityGroup ?priority [?item])))
+
+(defrule add-to-group
+  [Item (= priority ?priority) :as ?item]
+  [PriorityGroup (= level ?priority) (= items ?items) :as ?group]
+  (not (contains? (set ?items) ?item))
+  =>
+  (update! ?group assoc :items (conj ?items ?item)))
+
+;; 快速獲取最高優先級組
+(defrule get-highest-priority-group
+  [?max-level <- (acc/max :level) :from [PriorityGroup]]
+  [?highest-group <- (acc/all) :from [PriorityGroup (= level ?max-level)]]
+  =>
+  (let [best-group (first ?highest-group)]
+    (insert! (->CurrentHighestGroup (:level best-group) (:items best-group)))))
+```
+
+### 7.8.3 優先級閾值過濾
+
+```clojure
+;; 只考慮高於閾值的項目
+(defrule filter-by-threshold
+  [Item (= priority ?priority) (> ?priority 10)]  ;; 只考慮優先級 > 10 的項目
+  [?high-priority-items <- (acc/all) :from [Item (> priority 10)]]
+  =>
+  (process-high-priority-items ?high-priority-items))
+
+;; 忽略低優先級項目，避免干擾
+(defrule ignore-low-priority
+  [Item (= priority ?priority) (<= ?priority 5)]
+  =>
+  (retract! ?item))  ;; 直接移除低優先級項目
+```
+
+---
+
+## 7.9 進階練習
+
+### 練習1：動態優先級隊列
+
+實現一個支援優先級動態變化的隊列：
+- 元素的優先級可以實時更新
+- 更新後自動重新排序
+- 支援優先級提升與降低
+- 實現優先級衰減（隨著時間降低）
+
+### 練習2：多隊列優先級系統
+
+實現一個多層次的優先級系統：
+- 全局優先級（影響所有隊列）
+- 隊列內優先級
+- 跨隊列調度（從多個隊列中選擇最高優先級元素）
+- 優先級繼承與覆蓋
+
+### 練習3：優先級與資源限制
+
+結合資源管理：
+- 每個任務需要不同數量的資源
+- 優先級高的任務優先分配資源
+- 資源不足時，高優先級任務可以搶佔低優先級任務的資源
+- 實現資源鎖定與釋放
+
+### 練習4：實時策略遊戲的生產隊列
+
+實現 RTS 遊戲的單位生產隊列：
+- 玩家可以排隊生產多個單位
+- 每個單位有不同的生產時間和資源成本
+- 支援取消、優先級調整
+- 根據戰況自動調整生產優先級
+
+---
+
+## 7.10 小結
+
+本章涵蓋了優先權佇列在規則引擎中的完整實作：
+
+| 重點 | 說明 |
+|------|------|
+| **基礎選取** | 使用 `acc/max` 和 `acc/min` 找出極值 |
+| **動態優先級** | 根據狀態、冷卻、威脅值實時調整 |
+| **行動順序** | 回合制和即時制的行動優先級系統 |
+| **目標選擇** | 多因素綜合評估的 AI 目標選擇 |
+| **資源分配** | 按優先級分配有限資源 |
+| **效能優化** | 緩存結果、優先級分組、閾值過濾 |
+
+優先權佇列是規則引擎中實現智能決策的核心模式。掌握後，你將能夠構建複雜的 AI 行為、資源管理和調度系統。
+
+下一步，我們將在第8章學習**樹狀結構（Tree）**，處理層次化的資料組織與繼承關係。
+
+---
+
+是否需要我繼續撰寫**第8章：樹狀結構**？
