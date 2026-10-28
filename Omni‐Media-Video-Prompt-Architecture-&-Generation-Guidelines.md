@@ -440,3 +440,106 @@
 }
 
 ```
+# 第五章：多維度發聲模式與音軌控制 (Multi-Modal Audio Control Matrix)
+
+在建構完整的影視生成管線時，單靠畫面與靜態白噪音並不足以應付複雜的戲劇張力。我們必須透過結構化的 **`audio_control` 矩陣**，精準控管影片中各種發聲情境（如現場對話、內心獨白、旁白敘事）與視聽對齊（Lip-sync）開關。
+
+本章將完整定義 **4 種核心發聲模式** 及其對應的 JSON 結構規範。
+
+---
+
+## 5.1 四種發聲情境與控制矩陣
+
+不同的敘事需求對應不同的聲學與視覺約束。以下為各發聲模式的細節規範：
+
+### 1. 現場對話 (`clean_dialogue`)
+
+* **適用情境**：角色正面交談、情緒激動咆哮。
+* **對嘴開關**：`lip_sync_enabled: true`。
+* **視覺嘴唇狀態**：動態開合，配合語音對齊。
+* **聲學特色**：乾淨近麥收音 (Close-mic)，帶有輕微環境殘響。
+
+### 2. 內心獨白 (`internal_monologue`)
+
+* **適用情境**：角色沈思、內心冷酷計算。
+* **對嘴開關**：`lip_sync_enabled: false`。
+* **視覺嘴唇狀態**：嚴格緊閉 (`Lips sealed tight`)，嚴禁開口。
+* **聲學特色**：些微低通濾鏡 (Low-pass filter)，營造私密親密感。
+
+### 3. 客觀旁白 (`narrator_voiceover`)
+
+* **適用情境**：非畫面角色的宏觀敘事、背景交代。
+* **對嘴開關**：`lip_sync_enabled: false`。
+* **視覺嘴唇狀態**：畫面人物靜默或維持劇情動作。
+* **聲學特色**：廣播級清澈音質，獨立於場景外 (Non-diegetic)。
+
+### 4. 純白噪音 (`vintage_film_room_tone`)
+
+* **適用情境**：無對白動作鏡頭、純環境鋪陳。
+* **對嘴開關**：`lip_sync_enabled: false`。
+* **視覺嘴唇狀態**：緊閉或無關口部動作。
+* **聲學特色**：35mm 底片嘶嘶聲 (Film Hiss) 填滿頻段。
+
+---
+
+## 5.2 結構化音軌宣告的 JSON 範例
+
+以下展示如何在 Block 內宣告進階的音軌控制，確保當切換至**內心獨白**或**現場對話**時，模型能夠正確執行：
+
+### 示範 A：內心獨白模式（嚴格禁絕嘴唇開合）
+
+```json
+{
+  "id": "block_internal_thought_example",
+  "timeframe": { "start_sec": 0, "end_sec": 6 },
+  "present_characters": [
+    {
+      "entity_ref": "char_judge_xu",
+      "facial_state": "Lips firmly sealed tight and motionless, eyes narrowing in cold calculation"
+    }
+  ],
+  "audio_control": {
+    "audio_mode": "internal_monologue_with_room_tone",
+    "speech_present": true,
+    "lip_sync_enabled": false,
+    "dialogue": {
+      "speaker_ref": "char_judge_xu",
+      "type": "internal_monologue",
+      "language": "zh-TW",
+      "original_text": "既然當事人自己都要求了，我為什麼要拒絕這種完美的權衡？",
+      "voice_prompt": "Deep, cold, cynical internal male voice, close-mic whisper with slight low-pass room filter"
+    },
+    "soundtrack_specification": "Intimate cognitive internal voiceover, subtle low-pass acoustic filter, accompanied by continuous warm 35mm film analog room tone. Character lips remain strictly sealed."
+  }
+}
+
+```
+
+### 示範 B：現場對話模式（啟用對嘴同步）
+
+```json
+{
+  "id": "block_live_dialogue_example",
+  "timeframe": { "start_sec": 0, "end_sec": 5 },
+  "present_characters": [
+    {
+      "entity_ref": "char_ajie",
+      "facial_state": "Face flushed with intense anger, mouth opening and closing dynamically while shouting"
+    }
+  ],
+  "audio_control": {
+    "audio_mode": "clean_dialogue_with_room_tone",
+    "speech_present": true,
+    "lip_sync_enabled": true,
+    "dialogue": {
+      "speaker_ref": "char_ajie",
+      "type": "shouted_on_screen",
+      "language": "zh-TW",
+      "original_text": "你判我啊！你不是很有正義感嗎？",
+      "voice_prompt": "Hysterical, aggressive, defiant young male voice, filled with frantic rage"
+    },
+    "soundtrack_specification": "Aggressive close-mic shouting dialogue, sharp acoustic projection, layered with vintage analog room tone."
+  }
+}
+
+```
