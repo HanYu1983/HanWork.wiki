@@ -1,4 +1,12 @@
-# 注意: 提示詞在使用前先把註解都拿掉, 不然會讓模型誤認
+# 注意
+. 提示詞在使用前先把註解都拿掉, 不然會讓模型誤認
+. 若寫出subtitles欄位時, 不要同時寫出zh_TW和en-US, 不然會被誤認為對話
+```
+"subtitles": {
+  "zh-TW": "我最喜歡那種想當聖人的法官，他們判得越重，我就越安全。",
+  "en-US": "I love judges who want to play saints. The heavier their sentences, the safer I am."
+}
+```
 
 # 第一章：核心架構設計與巢狀指涉機制 (Core Architecture & Nested Reference Mechanism)
 
