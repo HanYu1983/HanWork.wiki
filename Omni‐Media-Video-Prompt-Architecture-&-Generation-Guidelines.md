@@ -543,3 +543,118 @@
 }
 
 ```
+# 第六章：全自動編譯管線與實作 (Automated Compiler Pipeline)
+
+在前面的章節中，我們建立了宏觀的 **JSON 全局架構**、**實體解耦機制**、**單一語態拆段原則** 以及 **白噪音/多模態音軌控制**。然而，這些結構化的巢狀 JSON 對於直接投遞給 AI 影片生成模型（如 MiniMax H3、Omni Flash 等）而言過於龐大。
+
+本章將確立「大語言模型（LLM）與傳統程式碼（Python Compiler）的最佳分工管線」，透過自動化編譯器將巨集觀劇本「原地展開（Hydrate & Unpack）」，產出 100% 確定性且精準的微觀渲染 Prompt。
+
+---
+
+## 6.1 LLM 與編譯器的權責分工
+
+在整個自動化影視生成管線中，我們將任務嚴格切分為「非確定性（Creative）」與「確定性（Deterministic）」兩大類：
+
+### 1. LLM 創作層（非確定性）
+
+* **核心任務**：閱讀文學小說或劇本。
+* **執行動作**：
+* 提取全劇的角色、道具、場景，建立 `entities` 總表。
+* 依據「時空轉折」與「單一語態原則」將劇情切分為獨立的 `blocks`。
+* 建立跨時空的 `referenced_blocks` 巢狀指涉與發聲模式矩陣。
+
+
+* **產出**：結構完整的專案主 JSON。
+
+### 2. Python 程式碼編譯層（確定性）
+
+* **核心任務**：將主 JSON「還原並降維」為單一鏡頭的 API 請求負載（Payload）。
+* **執行動作**：
+* **實體還原（Hydration）**：將 Block 中的 `entity_ref`（例如 `char_judge_xu`）自動替換回該實體在 `entities` 中定義的詳細外貌與特徵文字。
+* **巢狀展開（Unpacking References）**：若 Block 包含 `referenced_blocks`，自動將對應的歷史情境與載體（如證物照片、報紙）融合進當前視覺描述中。
+* **時間軸重算（Timeframe Reset）**：將每一個獨立輸出的 Block 時間軸重置為從 `0` 開始（符合各大影片 API 對單次生成的秒數限制）。
+* **白噪音與 Prompt 拼裝**：將動作描述、`facial_state` 與 `soundtrack_specification` 自動合併為最終傳遞給模型的字串。
+
+
+
+---
+
+## 6.2 編譯器核心邏輯實作（Python 示範）
+
+以下為支援本系統架構的編譯器核心 Python 程式碼，能夠自動讀取 JSON Block 並轉譯為符合 MiniMax H3 規範的 API 請求：
+
+```python
+import json
+
+def compile_block_to_prompt(project_data: dict, block_id: str) -> dict:
+    """
+    將全局專案 JSON 中的指定 Block 進行實體還原與音軌封裝，產出最終 API 請求格式。
+    """
+    # 1. 尋找對應的 Block
+    target_block = next((b for b in project_data["blocks"] if b["id"] == block_id), None)
+    if not target_block:
+        raise ValueError(f"Block ID '{block_id}' not found in project data.")
+    
+    entities = project_data["entities"]
+    
+    # 2. 實體還原 (Hydration): 組合角色外貌特徵
+    character_prompts = []
+    for p_char in target_block.get("present_characters", []):
+        char_entity = next((c for c in entities["characters"] if c["id"] == p_char["entity_ref"]), {})
+        features = char_entity.get("identity_features", {})
+        
+        # 結合恆定長相與當前 Block 的動態服裝/表情
+        char_desc = (
+            f"{char_entity.get('name', 'Character')} "
+            f"({features.get('age')}, {features.get('face_and_hair')}): "
+            f"Outfit: {p_char.get('outfit', 'standard')}. "
+            f"Facial State: {p_char.get('facial_state', 'neutral')}."
+        )
+        character_prompts.append(char_desc)
+        
+    # 3. 提取核心動作
+    action_desc = target_block["action"]["description"]
+    
+    # 4. 提取白噪音與音軌控制規格
+    audio_cfg = target_block.get("audio_control", {})
+    soundtrack_spec = audio_cfg.get("soundtrack_specification", "")
+    
+    # 5. 組裝最終視覺與音訊 Prompt
+    final_visual_prompt = (
+        f"{action_desc} "
+        f"Characters involved: {' '.join(character_prompts)}. "
+        f"Acoustic & Soundtrack Environment: {soundtrack_spec}"
+    )
+    
+    # 6. 建構最終輸出的 API Payload
+    api_payload = {
+        "prompt": final_visual_prompt,
+        "duration_sec": target_block["timeframe"]["end_sec"] - target_block["timeframe"]["start_sec"],
+        "lip_sync_enabled": audio_cfg.get("lip_sync_enabled", False),
+        "speech_present": audio_cfg.get("speech_present", False),
+    }
+    
+    # 若有對白或旁白，一併帶入
+    if "dialogue" in audio_cfg:
+        api_payload["dialogue_script"] = audio_cfg["dialogue"]["original_text"]
+        api_payload["voice_prompt"] = audio_cfg["dialogue"].get("voice_prompt", "")
+        
+    return api_payload
+
+# === 測試執行範例 ===
+# sample_project = { ... 載入我們前面的完整專案 JSON ... }
+# compiled_payload = compile_block_to_prompt(sample_project, "block_xu_internal_thought_solo")
+# print(json.dumps(compiled_payload, indent=2, ensure_ascii=False))
+
+```
+
+---
+
+## 6.3 總結與最佳實踐工作流
+
+透過本指南建立的完整系統，您的 AI 影視生成管線將擁有以下優勢：
+
+1. **零怪音**：透過 35mm 底片白噪音（Room Tone）與視覺嘴唇死鎖（`Lips sealed tight`），徹底根除亂碼語音幻覺。
+2. **零崩臉**：透過全局 `entities` 與 `blocks` 的動態解耦，確保角色跨場景換裝時五官與身分不變。
+3. **模型高度適應**：透過「單一語態拆段原則」，完美駕馭 MiniMax H3 等不擅長複雜交錯語態的影片模型。
+4. **自動化擴充**：透過 LLM 負責故事結構化、Python 編譯器負責精準轉譯，實現高效率、工業化的 AI 影視生成自動化流程！
