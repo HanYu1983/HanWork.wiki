@@ -136,3 +136,174 @@ Continuing directly from the previous shot of the man holding documents by the w
 
 多人短對白完整範例（總長約 8 秒）：
 Continuing from the previous shot inside a bustling coffee shop, the camera holds a steady two-shot across a small wooden table, showing a young East Asian woman with a high ponytail and a white knit sweater sitting opposite a young East Asian man with short curly hair and a denim jacket, accompanied by soft background chatter and the hiss of an espresso machine, as the young woman in the white knit sweater leans forward with a raised eyebrow, her lips moving quickly as she asks in a crisp female voice: 「你確定東西真的帶齊了嗎」 immediately after, the young man in the denim jacket nods confidently with a slight smile, his lips parting clearly as he replies in a relaxed male voice: 「放心 都在我背包裡了 走吧」
+
+以下為這套 **AI 視頻生成 JSON 腳本格式（SOP 3.1）** 的正式撰寫指導，可直接作為團隊協作、批次生成或自動化管線的規範文件。
+
+---
+
+# AI 視頻生成 JSON 腳本撰寫指導（SOP 3.1）
+
+本規範用於將影視分鏡與對白劇本轉換為結構化 JSON，同時兼顧**角色臉部一致性**、**原生音畫同步控制**、**單鏡時長上限**與**字幕自動化匯出**。
+
+---
+
+## 一、 頂層結構總覽
+
+整份 JSON 必須包含兩個根層陣列：`references` 與 `shots`。
+
+```json
+{
+  "references": [
+    {
+      "id": "string",
+      "prompt": "string"
+    }
+  ],
+  "shots": [
+    {
+      "id": "string",
+      "prompt": "string",
+      "duration": 8,
+      "dialog": "string",
+      "ref_ids": ["string"]
+    }
+  ]
+}
+
+```
+
+---
+
+## 二、 `references`（參考欄位）撰寫規範
+
+`references` 用於定義角色的**純粹外貌與髮型基準**，作為角色定妝／人臉參考圖生成提示詞，也可供下游工作流綁定角色 ID。
+
+### 欄位定義
+
+* **`id`**（字串）：唯一角色識別碼，建議使用 `ref_` 前綴加上小寫底線命名，例如 `ref_xin_er`、`ref_mr_liang`。
+* **`prompt`**（字串）：**100% 英文**，僅描述不易隨單鏡更換的**先天與髮型外貌特徵**。
+
+### 核心規則：外貌鎖定 vs. 身外之物分離
+
+* **必須包含（保留在 `references`）**：年齡層、族裔／性別、髮型與髮色、臉型、五官輪廓、眼睛／眉眼特徵、膚質或天生面部標誌。
+* **嚴禁寫入（移交至 `shots.prompt`）**：服裝、外套、飾品、眼鏡、手錶、包包、手持道具與場景光影。這些身外之物會隨劇情、時間或鏡頭需求調整，寫死在 `references` 會限制換裝或道具變化。
+
+### 撰寫範例
+
+```json
+{
+  "id": "ref_xin_er",
+  "prompt": "a young East Asian woman in her mid-20s with wavy chestnut hair tied in a low ponytail, delicate facial features, almond-shaped eyes, and a soft oval face"
+}
+
+```
+
+---
+
+## 三、 `shots`（鏡頭欄位）撰寫規範
+
+`shots` 負責定義每一顆鏡頭的生成提示詞、預估秒數、字幕原文與關聯角色。
+
+### 1. `id`（字串）
+
+* 建議採用 `shot_幕次_鏡號` 格式，例如 `shot_1_1`、`shot_2_4`，便於排序與跨鏡追蹤。
+
+### 2. `prompt`（字串）
+
+遵循 **雙語隔離（English Action + Target Language Dialogue）** 原則：
+
+* **引號外（100% 英文）**：
+* **畫面銜接與運鏡**：交代與前一鏡的空間／動作延續（`Continuing from...` / `Continuing directly from...`），並使用標準攝影術語（如 `medium shot`、`tight close-up`、`extreme close-up`、`slowly pushes in`、`orbits smoothly`）。
+* **角色外貌＋動態身外之物**：重述該角色的核心外貌特徵，並**依本鏡劇情加入當下的服裝、配件、道具與物理動作／光影**（例如 `wearing a fitted cream-colored blouse and delicate silver earrings while picking up a smartphone...`）。
+* **環境音與人聲指令**：先描述背景音效（`accompanied by the sound of...`），若有對白或自白，再描述表情、視線、嘴型與聲線（`speaks in a soft sweet female voice`、`whispers internally...`）。
+* **外部去名化**：引號外的英文描述**不得出現角色姓名**，改以代名詞或外貌／服裝特徵指稱。
+
+
+* **引號內（100% 目標語言，零標點）**：
+* 格式為 `: 「台詞內容」`。
+* **僅在有對白或自白時出現**；純動作無對白鏡頭不加冒號與引號。
+* 引號內**絕對不使用任何標點符號**（逗號、句號、問號、驚嘆號、頓號、引號、刪節號全部移除），**語氣停頓一律以半形或全形空格代替**。
+* 人名／稱呼僅可出現在引號內的對白中。
+
+
+
+### 3. `duration`（整數）
+
+* 表示該鏡頭預估視頻秒數（單位：秒），**單鏡建議控制在 `5`～`10` 秒之間**，以符合主流音畫同步視頻模型的單次生成穩定區間。
+* **長對白自動切片**：若原始台詞預估超過 10 秒（繁體中文約超過 30～35 字，視語速而定），必須在完整語意斷點拆分為多個連續 `shot`，並在相鄰鏡頭變換景別或視角，避免畫面跳接與嘴型錯位。
+
+### 4. `dialog`（字串）
+
+* 用於後續生成 YouTube 字幕（如 SRT / VTT）的**完整可讀台詞文本**。
+* **保留完整標點符號與原始語氣**（例如 `，`、`。`、`？`、`……`、`『』`），讓字幕斷句與閱讀節奏自然。
+* 若該鏡頭為純動作／環境鏡頭、無任何對白或內心自白，請填入空字串 `""`。
+
+### 5. `ref_ids`（字串陣列）
+
+* 列出本鏡頭畫面中出現或發聲的角色 `id`，須與 `references[].id` 精準對應，例如 `["ref_xin_er"]`；雙人同框則為 `["ref_xin_er", "ref_mr_liang"]`；若無特定參考角色則為 `[]`。
+
+---
+
+## 四、 完整最小可行範例（含無對白、單人對白、雙人同鏡）
+
+```json
+{
+  "references": [
+    {
+      "id": "ref_a",
+      "prompt": "a young woman in her mid-20s with shoulder-length dark hair, bright eyes, and an oval face"
+    },
+    {
+      "id": "ref_b",
+      "prompt": "a man in his early 30s with short black hair, sharp eyebrows, and a square jaw"
+    }
+  ],
+  "shots": [
+    {
+      "id": "shot_1_1",
+      "prompt": "Continuing from the previous shot of a quiet cafe interior, the camera slowly pushes in into a medium shot, showing a young woman in her mid-20s with shoulder-length dark hair, bright eyes, and an oval face wearing a beige trench coat and holding a ceramic mug by the window, accompanied by soft rain against glass and gentle cafe ambience.",
+      "duration": 6,
+      "dialog": "",
+      "ref_ids": [
+        "ref_a"
+      ]
+    },
+    {
+      "id": "shot_1_2",
+      "prompt": "Continuing directly from the previous shot of the woman by the window, the camera cuts to a close-up, showing a young woman in her mid-20s with shoulder-length dark hair, bright eyes, and an oval face wearing a beige trench coat while turning toward the camera with a calm expression, accompanied by soft rain outside, as she speaks in a clear gentle female voice: 「陳明 你今天怎麼這麼晚才到」",
+      "duration": 7,
+      "dialog": "陳明，你今天怎麼這麼晚才到？",
+      "ref_ids": [
+        "ref_a"
+      ]
+    },
+    {
+      "id": "shot_1_3",
+      "prompt": "Continuing from the previous shot inside the cafe, the camera holds a steady two-shot across a wooden table, showing a young woman in her mid-20s with shoulder-length dark hair, bright eyes, and an oval face wearing a beige trench coat sitting opposite a man in his early 30s with short black hair, sharp eyebrows, and a square jaw wearing a dark jacket and silver watch, accompanied by soft background chatter, as the man in the dark jacket sets down his keys and replies in a steady male voice: 「路上塞車了 抱歉讓妳久等」",
+      "duration": 7,
+      "dialog": "路上塞車了，抱歉讓妳久等。",
+      "ref_ids": [
+        "ref_a",
+        "ref_b"
+      ]
+    }
+  ]
+}
+
+```
+
+---
+
+## 五、 交付前自我檢核清單
+
+* [ ] `references[].prompt` 是否只有外貌與髮型，沒有服裝、眼鏡、手錶或道具？
+* [ ] `shots[].prompt` 是否依本鏡需求補齊了服裝、配件、道具與光影動作？
+* [ ] `shots[].prompt` 引號外是否全為英文且無角色姓名？
+* [ ] `shots[].prompt` 引號內是否全為目標語言且**零標點符號**（僅用空格停頓）？
+* [ ] `shots[].duration` 是否為數字且控制在 `5`～`10` 秒內，長句是否已切片？
+* [ ] `shots[].dialog` 是否保留完整標點（無台詞時為 `""`）？
+* [ ] `shots[].ref_ids` 是否與 `references[].id` 完全一致？
+
+---
+
+如果你要將這份指導轉成系統提示詞（System Prompt）**供其他模型呼叫，或需要加上**字幕時間軸（start / end 秒數）欄位，隨時告訴我！
